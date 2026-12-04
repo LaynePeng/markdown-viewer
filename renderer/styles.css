@@ -372,6 +372,11 @@ body[data-theme="dark"] .list-row.is-fav .row-ico { color: #e3b341; }
 
 #tree li { margin: 1px 0; cursor: pointer; }
 
+/* 目录折叠：子层默认隐藏，只有 .open 的文件夹才显示。
+   缺了这两条时「收起」只会改状态和图标，已加载的子节点仍然可见 */
+#tree li > ul { display: none; }
+#tree li.open > ul { display: block; }
+
 #tree .dir, #tree .file {
   display: flex;
   align-items: center;

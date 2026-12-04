@@ -170,6 +170,30 @@ app.whenReady().then(async () => {
   let r4c = await run(`document.querySelector('#tree li[data-path="/fake/root/sub"]').classList.contains('open')`);
   ok(r4c === true, 'tree: 双击后文件夹保持展开', r4c);
 
+  // 收起：已加载的子节点必须真正隐藏（CSS 折叠规则）
+  await run(`document.querySelector('#tree li[data-path="/fake/root/sub"]').click()`);
+  await new Promise(r => setTimeout(r, 120));
+  let r4c2 = await run(`(() => {
+    const li = document.querySelector('#tree li[data-path="/fake/root/sub"]');
+    return { open: li.classList.contains('open'), childH: Math.round(li.querySelector('ul').getBoundingClientRect().height) };
+  })()`);
+  ok(r4c2.open === false && r4c2.childH === 0, 'tree: 再次点击文件夹收起子节点', r4c2);
+
+  // 收起全部：所有文件夹收起、展开集合清空、子节点隐藏
+  await run(`document.querySelector('#tree li[data-path="/fake/root/sub"]').click()`);
+  await new Promise(r => setTimeout(r, 120));
+  await run(`document.querySelector('#btn-collapse').click()`);
+  await new Promise(r => setTimeout(r, 120));
+  let r4c3 = await run(`(() => {
+    const li = document.querySelector('#tree li[data-path="/fake/root/sub"]');
+    return {
+      openLis: document.querySelectorAll('#tree li.open').length,
+      expanded: state.expanded.size,
+      childH: Math.round(li.querySelector('ul').getBoundingClientRect().height)
+    };
+  })()`);
+  ok(r4c3.openLis === 0 && r4c3.expanded === 0 && r4c3.childH === 0, 'tree: 收起全部隐藏所有子节点', r4c3);
+
   // 右键文件 → 菜单出现
   await run(`(() => {
     const li = document.querySelector('#tree li[data-path="/fake/root/a.md"]');
