@@ -13,32 +13,68 @@
 <body>
 <div id="app">
   <aside id="sidebar">
-    <div class="sidebar-head">
-      <div class="sidebar-title">
-        <span class="icon"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/></svg></span>
-        <span id="dir-name">文件树</span>
+    <nav id="activity-bar" aria-label="侧边栏视图">
+      <button class="act-btn" data-view="tree" title="文件树（再次点击可收起）" aria-label="文件树">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/></svg>
+      </button>
+      <button class="act-btn" data-view="favorites" title="收藏夹（再次点击可收起）" aria-label="收藏夹">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="m8 1.9 1.9 3.86 4.26.62-3.08 3 .73 4.24L8 11.62l-3.81 2 .73-4.24-3.08-3 4.26-.62L8 1.9Z"/></svg>
+      </button>
+      <button class="act-btn" data-view="outline" title="文档大纲（再次点击可收起）" aria-label="文档大纲">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 3.5h11M2.5 8h7.5M2.5 12.5h10"/></svg>
+      </button>
+      <button class="act-btn" data-view="recent" title="最近打开（再次点击可收起）" aria-label="最近打开">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.3V8l2.7 1.7" stroke-linecap="round"/></svg>
+      </button>
+      <div class="act-spacer"></div>
+      <button id="btn-sidebar-collapse" class="act-btn" title="收起侧边栏 (⌘B)">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M9.5 3.5 5 8l4.5 4.5M13 2.5v11"/></svg>
+      </button>
+    </nav>
+    <div id="sidebar-panel">
+      <div class="sidebar-head">
+        <div class="sidebar-title">
+          <span class="icon" id="panel-icon"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/></svg></span>
+          <span id="dir-name">文件树</span>
+          <span id="panel-count" class="panel-count" hidden></span>
+          <span class="title-actions">
+            <button id="btn-fav-current" class="btn btn-icon" title="收藏当前文件夹" disabled>
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="m8 1.9 1.9 3.86 4.26.62-3.08 3 .73 4.24L8 11.62l-3.81 2 .73-4.24-3.08-3 4.26-.62L8 1.9Z"/></svg>
+            </button>
+            <button id="btn-collapse" class="btn btn-icon" title="收起全部">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M3.72 6.72a.75.75 0 0 1 0-1.06l3.5-3.5a.75.75 0 0 1 1.06 0l3.5 3.5a.75.75 0 0 1-1.06 1.06L8 3.81 4.78 6.72a.75.75 0 0 1-1.06 0Z"/><path d="M3.72 9.28a.75.75 0 0 1 1.06 0L8 12.19l3.22-2.91a.75.75 0 0 1 1.06 1.06l-3.5 3.5a.75.75 0 0 1-1.06 0l-3.5-3.5a.75.75 0 0 1 0-1.06Z"/></svg>
+            </button>
+          </span>
+        </div>
+        <div class="sidebar-actions">
+          <button id="btn-dir" class="btn" title="打开文件夹 (⌘O)">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/></svg>
+            打开文件夹
+          </button>
+          <button id="btn-clear-recent" class="btn btn-icon" title="清空最近打开" hidden>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2.5 4.5h11M6.2 4.5V3h3.6v1.5M4.2 4.5l.7 9h6.2l.7-9M6.7 7v4.2M9.3 7v4.2"/></svg>
+          </button>
+        </div>
+        <div class="sort-row">
+          <select id="sort-select" title="文件树排序方式">
+            <option value="name">按名称排序</option>
+            <option value="mtime">按修改时间排序</option>
+          </select>
+          <button id="sort-dir" class="btn btn-icon" title="当前：正序，点击切换倒序">↑</button>
+        </div>
       </div>
-      <div class="sidebar-actions">
-        <button id="btn-dir" class="btn" title="打开文件夹 (⌘O)">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/></svg>
-          打开文件夹
-        </button>
-        <button id="btn-collapse" class="btn btn-icon" title="收起全部">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M3.72 6.72a.75.75 0 0 1 0-1.06l3.5-3.5a.75.75 0 0 1 1.06 0l3.5 3.5a.75.75 0 0 1-1.06 1.06L8 3.81 4.78 6.72a.75.75 0 0 1-1.06 0Z"/><path d="M3.72 9.28a.75.75 0 0 1 1.06 0L8 12.19l3.22-2.91a.75.75 0 0 1 1.06 1.06l-3.5 3.5a.75.75 0 0 1-1.06 0l-3.5-3.5a.75.75 0 0 1 0-1.06Z"/></svg>
-        </button>
-      </div>
-      <div class="sort-row">
-        <select id="sort-select" title="文件树排序方式">
-          <option value="name">按名称排序</option>
-          <option value="mtime">按修改时间排序</option>
-        </select>
-        <button id="sort-dir" class="btn btn-icon" title="当前：正序，点击切换倒序">↑</button>
-      </div>
+      <div id="tree" class="panel-view" tabindex="0"></div>
+      <div id="favorites-view" class="panel-view" hidden></div>
+      <div id="outline-view" class="panel-view" hidden></div>
+      <div id="recent-view" class="panel-view" hidden></div>
     </div>
-    <div id="tree" tabindex="0"></div>
+    <div id="sidebar-resizer" title="拖动调整侧边栏宽度"></div>
   </aside>
   <main id="content">
     <div id="content-head">
+      <button id="btn-sidebar-expand" class="btn btn-icon" title="展开侧边栏 (⌘B)" hidden>
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M6.5 3.5 11 8l-4.5 4.5M2.5 2.5v11"/></svg>
+      </button>
       <button id="btn-open" class="btn" title="打开 Markdown 文件">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 1.75C2 .784 2.784 0 3.75 0h6.586c.464 0 .909.184 1.237.513l2.914 2.914c.329.328.513.773.513 1.237v9.586A1.75 1.75 0 0 1 13.25 16h-9.5A1.75 1.75 0 0 1 2 14.25Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h9.5a.25.25 0 0 0 .25-.25V6h-2.75A1.75 1.75 0 0 1 9 4.25V1.5Zm6.75.062V4.25c0 .138.112.25.25.25h2.688l-.011-.013-2.914-2.914-.013-.011Z"/></svg>
         打开文件
@@ -54,7 +90,7 @@
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 1.75C2 .784 2.784 0 3.75 0h6.586c.464 0 .909.184 1.237.513l2.914 2.914c.329.328.513.773.513 1.237v9.586A1.75 1.75 0 0 1 13.25 16h-9.5A1.75 1.75 0 0 1 2 14.25Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h9.5a.25.25 0 0 0 .25-.25V6h-2.75A1.75 1.75 0 0 1 9 4.25V1.5Zm6.75.062V4.25c0 .138.112.25.25.25h2.688l-.011-.013-2.914-2.914-.013-.011Z"/></svg>
           <span class="lbl">保存</span>
         </button>
-        <button id="btn-toggle-tree" class="btn btn-icon" title="切换文件树 (⌘B)">
+        <button id="btn-toggle-tree" class="btn btn-icon" title="切换侧边栏 (⌘B)">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/><path d="M0 5.5h4"/></svg>
         </button>
         <button id="btn-settings" class="btn btn-icon" title="外观设置">

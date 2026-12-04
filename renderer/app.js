@@ -37,8 +37,23 @@ const findCloseBtn = $('#find-close');
 const tabsEl = $('#tabs');
 const sortSelect = $('#sort-select');
 const sortDirBtn = $('#sort-dir');
+const activityBar = $('#activity-bar');
+const sidebarEl = $('#sidebar');
+const sidebarResizer = $('#sidebar-resizer');
+const panelIcon = $('#panel-icon');
+const panelCount = $('#panel-count');
+const btnDir = $('#btn-dir');
+const btnFavCurrent = $('#btn-fav-current');
+const btnCollapseAll = $('#btn-collapse');
+const btnClearRecent = $('#btn-clear-recent');
+const btnSidebarCollapse = $('#btn-sidebar-collapse');
+const btnSidebarExpand = $('#btn-sidebar-expand');
+const favoritesView = $('#favorites-view');
+const outlineView = $('#outline-view');
+const recentView = $('#recent-view');
+const sortRowEl = $('.sort-row');
 
-const state = { root: null, expanded: new Set(), active: null, mermaidItems: [], plantumlItems: [], dir: '', sortBy: 'name', sortDir: 'asc' };
+const state = { root: null, expanded: new Set(), active: null, mermaidItems: [], plantumlItems: [], dir: '', sortBy: 'name', sortDir: 'asc', view: 'tree' };
 const tabs = [];
 let activeTabId = null;
 let tabSeq = 0;
@@ -46,7 +61,11 @@ let tabSeq = 0;
 const ICONS = {
   dir: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/></svg>',
   dirOpen: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2.6 1h4.1c.3 0 .6.1.8.3l.9 1.2c.2.3.5.5.8.5h4.2c.9 0 1.6.7 1.6 1.6V13c0 .9-.7 1.6-1.6 1.6H2.6c-.9 0-1.6-.7-1.6-1.6V2.6C1 1.7 1.7 1 2.6 1Z"/><path d="M.5 5.5h15"/></svg>',
-  file: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 1.75C2 .784 2.784 0 3.75 0h6.586c.464 0 .909.184 1.237.513l2.914 2.914c.329.328.513.773.513 1.237v9.586A1.75 1.75 0 0 1 13.25 16h-9.5A1.75 1.75 0 0 1 2 14.25Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h9.5a.25.25 0 0 0 .25-.25V6h-2.75A1.75 1.75 0 0 1 9 4.25V1.5Zm6.75.062V4.25c0 .138.112.25.25.25h2.688l-.011-.013-2.914-2.914-.013-.011Z"/></svg>'
+  file: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 1.75C2 .784 2.784 0 3.75 0h6.586c.464 0 .909.184 1.237.513l2.914 2.914c.329.328.513.773.513 1.237v9.586A1.75 1.75 0 0 1 13.25 16h-9.5A1.75 1.75 0 0 1 2 14.25Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h9.5a.25.25 0 0 0 .25-.25V6h-2.75A1.75 1.75 0 0 1 9 4.25V1.5Zm6.75.062V4.25c0 .138.112.25.25.25h2.688l-.011-.013-2.914-2.914-.013-.011Z"/></svg>',
+  star: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="m8 1.9 1.9 3.86 4.26.62-3.08 3 .73 4.24L8 11.62l-3.81 2 .73-4.24-3.08-3 4.26-.62L8 1.9Z"/></svg>',
+  starFilled: '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="m8 1.9 1.9 3.86 4.26.62-3.08 3 .73 4.24L8 11.62l-3.81 2 .73-4.24-3.08-3 4.26-.62L8 1.9Z"/></svg>',
+  outline: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 3.5h11M2.5 8h7.5M2.5 12.5h10"/></svg>',
+  clock: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.3V8l2.7 1.7" stroke-linecap="round"/></svg>'
 };
 
 function esc(s) {
@@ -86,6 +105,7 @@ function renderTree(root) {
   treeEl.appendChild(ul);
   loadLevel(root, ul);
   if (state.active) highlightTree(state.active);
+  updateSidebarChrome();
 }
 
 async function loadLevel(dir, ul) {
@@ -195,6 +215,7 @@ async function openLocal(p, newTab) {
       addTab(p, r.content);
     }
   }
+  rememberRecent(p, false);
 }
 
 /* ---------- 右键菜单：删除 / 重命名 / 打开所在文件夹 ---------- */
@@ -249,6 +270,12 @@ function showTreeContextMenu(e, it) {
       const r = await api.openPath(it.path);
       if (r && !r.ok) toast(r.error || '打开失败');
     } });
+    items.push({ label: '以此为根目录', title: '把左侧文件树的根切换到该文件夹', action: () => setDir(it.path) });
+    items.push({
+      label: favIndexOf(it.path) >= 0 ? '取消收藏此文件夹' : '收藏此文件夹',
+      title: '收藏后可在「收藏夹」里一键打开',
+      action: () => toggleFavorite(it.path)
+    });
   }
   items.push({ label: '打开所在文件夹', title: '在系统文件管理器中定位并选中它', action: async () => {
     const r = await api.revealItem(it.path);
@@ -272,6 +299,7 @@ async function trashTreeItem(it) {
     toast((r && r.error) || '删除失败');
     return;
   }
+  prunePathRefs(it.path);
   /* 关闭被删路径下已打开的标签页 */
   for (let i = tabs.length - 1; i >= 0; i--) {
     const t = tabs[i];
@@ -287,6 +315,7 @@ async function trashTreeItem(it) {
     treeEl.innerHTML = '';
     dirNameEl.textContent = '文件树';
     dirNameEl.title = '';
+    updateSidebarChrome();
     const remain = getActiveTab();
     if (remain) switchTab(remain.id);
     else showEmpty();
@@ -385,6 +414,7 @@ function retargetAfterRename(oldPath, newPath) {
   state.dir = retargetPath(state.dir, oldPath, newPath);
   state.root = retargetPath(state.root, oldPath, newPath);
   state.expanded = new Set(Array.from(state.expanded).map(p => retargetPath(p, oldPath, newPath)));
+  retargetStoredPaths(oldPath, newPath);
   const tab = getActiveTab();
   if (tab && tab.filePath === state.active) {
     const nm = basename(state.active);
@@ -573,6 +603,7 @@ function renderMarkdown(content) {
   emptyEl.hidden = true;
   sc.scrollTop = keepScroll;
   if (!findBar.hidden && findInput.value) doFind(false);
+  renderOutline();
   scheduleRebuildSync(true); /* 重建滚动联动锚点；源码模式下让预览对齐编辑器位置 */
 }
 
@@ -703,9 +734,11 @@ function openDocument(filePath, content) {
   const existing = tabs.find(t => t.filePath === filePath);
   if (existing) {
     switchTab(existing.id);
+    rememberRecent(filePath, false);
     return;
   }
   addTab(filePath, content);
+  rememberRecent(filePath, false);
 }
 
 /* ---------- 文档内链接 ---------- */
@@ -1210,6 +1243,10 @@ document.addEventListener('keydown', (e) => {
   } else if ((e.key === 'b' || e.key === 'B') && state.editing && (document.activeElement === editorEl || document.activeElement === wysiwygEl)) {
     e.preventDefault();
     execToolbarCmd('bold');
+  } else if (e.key === 'b' || e.key === 'B') {
+    /* 非编辑态（或焦点不在编辑区）时 ⌘B 收起 / 展开侧边栏 */
+    e.preventDefault();
+    toggleSidebar();
   } else if ((e.key === 'i' || e.key === 'I') && state.editing && (document.activeElement === editorEl || document.activeElement === wysiwygEl)) {
     e.preventDefault();
     execToolbarCmd('italic');
@@ -1238,6 +1275,8 @@ function showEmpty(title) {
   exitEdit();
   treeEl.querySelectorAll('li.active').forEach(l => l.classList.remove('active'));
   renderTabBar();
+  renderOutline();
+  updateSidebarChrome();
 }
 
 /* ---------- 编辑模式 ---------- */
@@ -2324,6 +2363,8 @@ async function setupTreeAround(filePath) {
 
 function setDir(dir) {
   renderTree(dir);
+  rememberRecent(dir, true);
+  if (state.view === 'favorites') renderFavorites();
   if (tabs.length === 0) {
     state.active = null;
     showEmpty();
@@ -2348,8 +2389,513 @@ async function handleDrop(e) {
 function showOverlay() { dropOverlay.hidden = false; }
 function hideOverlay() { dropOverlay.hidden = true; }
 
+/* ================= 侧边栏：视图切换 / 收藏夹 / 大纲 / 最近打开 ================= */
+
+const SIDEBAR_VIEWS = {
+  tree: { label: '文件树', icon: ICONS.dir },
+  favorites: { label: '收藏夹', icon: ICONS.star },
+  outline: { label: '文档大纲', icon: ICONS.outline },
+  recent: { label: '最近打开', icon: ICONS.clock }
+};
+
+function readStore(key, fallback) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || 'null');
+    return v == null ? fallback : v;
+  } catch { return fallback; }
+}
+
+function writeStore(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 配额满 / 隐私模式：静默忽略 */ }
+}
+
+let favorites = readStore('mdv-favorites', []).filter(f => f && typeof f.path === 'string');
+let recents = readStore('mdv-recents', []).filter(r => r && typeof r.path === 'string');
+
+function saveFavorites() { writeStore('mdv-favorites', favorites); }
+function saveRecents() { writeStore('mdv-recents', recents); }
+
+function favIndexOf(p) { return favorites.findIndex(f => f.path === p); }
+
+function dirnameOf(p) {
+  const s = String(p || '');
+  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  return i > 0 ? s.slice(0, i) : '';
+}
+
+function updateSidebarChrome() {
+  const view = SIDEBAR_VIEWS[state.view] ? state.view : 'tree';
+  sortRowEl.hidden = view !== 'tree';
+  btnCollapseAll.hidden = view !== 'tree';
+  btnFavCurrent.hidden = view !== 'tree';
+  btnDir.hidden = !(view === 'tree' || view === 'favorites');
+  btnClearRecent.hidden = view !== 'recent';
+
+  if (view === 'tree') {
+    dirNameEl.textContent = state.root ? basename(state.root) : '文件树';
+    dirNameEl.title = state.root || '';
+  } else {
+    dirNameEl.textContent = SIDEBAR_VIEWS[view].label;
+    dirNameEl.title = '';
+  }
+
+  const count = view === 'favorites' ? favorites.length : (view === 'recent' ? recents.length : 0);
+  panelCount.textContent = count ? String(count) : '';
+  panelCount.hidden = !count;
+  refreshFavCurrentBtn();
+}
+
+function refreshFavCurrentBtn() {
+  const p = state.root;
+  const on = !!p && favIndexOf(p) >= 0;
+  btnFavCurrent.disabled = !p;
+  btnFavCurrent.classList.toggle('on', on);
+  btnFavCurrent.innerHTML = on ? ICONS.starFilled : ICONS.star;
+  btnFavCurrent.title = !p ? '先打开一个文件夹' : (on ? '取消收藏当前文件夹' : '收藏当前文件夹');
+}
+
+function showSidebarView(view) {
+  if (!SIDEBAR_VIEWS[view]) view = 'tree';
+  state.view = view;
+  cfg.view = view;
+  saveCfg();
+
+  treeEl.hidden = view !== 'tree';
+  favoritesView.hidden = view !== 'favorites';
+  outlineView.hidden = view !== 'outline';
+  recentView.hidden = view !== 'recent';
+  activityBar.querySelectorAll('.act-btn[data-view]').forEach(b => {
+    const on = b.dataset.view === view;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  panelIcon.innerHTML = SIDEBAR_VIEWS[view].icon;
+  updateSidebarChrome();
+
+  if (view === 'favorites') renderFavorites();
+  else if (view === 'outline') renderOutline();
+  else if (view === 'recent') renderRecent();
+}
+
+function refreshActiveView() {
+  if (state.view === 'favorites') renderFavorites();
+  else if (state.view === 'outline') renderOutline();
+  else if (state.view === 'recent') renderRecent();
+  else updateSidebarChrome();
+}
+
+/* ---------- 收起 / 展开侧边栏 ---------- */
+function toggleSidebar(force) {
+  cfg.sidebarHidden = force === undefined ? !cfg.sidebarHidden : !!force;
+  saveCfg();
+  document.body.classList.toggle('tree-hidden', !!cfg.sidebarHidden);
+  sidebarEl.inert = !!cfg.sidebarHidden;
+  btnSidebarExpand.hidden = !cfg.sidebarHidden;
+  if (!cfg.sidebarHidden) refreshActiveView();
+}
+
+/* ---------- 收藏夹 ---------- */
+function toggleFavorite(p) {
+  if (!p) return;
+  const i = favIndexOf(p);
+  if (i >= 0) {
+    favorites.splice(i, 1);
+    toast('已取消收藏：' + basename(p));
+  } else {
+    favorites.unshift({ path: p, name: basename(p), addedAt: Date.now() });
+    toast('已收藏：' + basename(p));
+  }
+  saveFavorites();
+  updateSidebarChrome();
+  if (state.view === 'favorites') renderFavorites();
+}
+
+function removeFavorite(p) {
+  const before = favorites.length;
+  favorites = favorites.filter(f => f.path !== p);
+  if (favorites.length === before) return;
+  saveFavorites();
+  toast('已从收藏夹移除');
+  updateSidebarChrome();
+  if (state.view === 'favorites') renderFavorites();
+}
+
+async function openFolder(dirPath) {
+  const r = await api.readDir(dirPath);
+  if (!r || !r.ok) {
+    toast('无法打开文件夹：' + dirPath);
+    return false;
+  }
+  setDir(dirPath);
+  showSidebarView('tree');
+  return true;
+}
+
+/* ---------- 最近打开 ---------- */
+function rememberRecent(p, isDir) {
+  if (!p) return;
+  recents = recents.filter(r => r.path !== p);
+  recents.unshift({ path: p, name: basename(p), isDir: !!isDir, at: Date.now() });
+  if (recents.length > 30) recents.length = 30;
+  saveRecents();
+  updateSidebarChrome();
+  if (state.view === 'recent') renderRecent();
+}
+
+/* ---------- 列表行 / 空状态 ---------- */
+function panelEmpty(container, title, hint, actionLabel, action) {
+  container.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'panel-empty';
+  const t = document.createElement('div');
+  t.className = 'panel-empty-title';
+  t.textContent = title;
+  box.appendChild(t);
+  if (hint) {
+    const h = document.createElement('div');
+    h.className = 'panel-empty-hint';
+    h.textContent = hint;
+    box.appendChild(h);
+  }
+  if (actionLabel && action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.textContent = actionLabel;
+    b.addEventListener('click', action);
+    box.appendChild(b);
+  }
+  container.appendChild(box);
+}
+
+function listRow(opts) {
+  const row = document.createElement('div');
+  row.className = 'list-row' + (opts.className ? ' ' + opts.className : '');
+  row.tabIndex = 0;
+  row.title = opts.title || '';
+
+  const ico = document.createElement('span');
+  ico.className = 'row-ico';
+  ico.innerHTML = opts.icon || '';
+  row.appendChild(ico);
+
+  const main = document.createElement('span');
+  main.className = 'row-main';
+  const name = document.createElement('span');
+  name.className = 'row-name';
+  name.textContent = opts.name;
+  main.appendChild(name);
+  if (opts.sub) {
+    const sub = document.createElement('span');
+    sub.className = 'row-sub';
+    sub.textContent = opts.sub;
+    sub.title = opts.sub;
+    main.appendChild(sub);
+  }
+  row.appendChild(main);
+
+  if (opts.badge) {
+    const badge = document.createElement('span');
+    badge.className = 'row-badge';
+    badge.textContent = opts.badge;
+    row.appendChild(badge);
+  }
+
+  if (opts.onRemove) {
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'row-x';
+    x.title = opts.removeTitle || '移除';
+    x.textContent = '✕';
+    x.addEventListener('click', (e) => {
+      e.stopPropagation();
+      x.blur();
+      opts.onRemove();
+    });
+    row.appendChild(x);
+  }
+
+  row.addEventListener('click', (e) => {
+    if (e.target.closest('.row-x')) return;
+    opts.onClick();
+  });
+  row.addEventListener('keydown', (e) => {
+    if (e.target !== row) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); opts.onClick(); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (opts.onRemove) { e.preventDefault(); opts.onRemove(); }
+    }
+  });
+  return row;
+}
+
+function renderFavorites() {
+  favoritesView.innerHTML = '';
+  if (!favorites.length) {
+    panelEmpty(favoritesView, '还没有收藏的文件夹',
+      '在文件树里打开一个文件夹后，点击标题栏的 ☆ 就能收藏。收藏的文件夹会显示在这里，点一下即可打开。',
+      '打开文件夹…', chooseDir);
+    updateSidebarChrome();
+    return;
+  }
+  for (const f of favorites) {
+    let row;
+    row = listRow({
+      className: 'is-fav' + (f.path === state.root ? ' is-current' : ''),
+      icon: ICONS.starFilled,
+      name: f.name || basename(f.path),
+      sub: f.path,
+      title: f.path,
+      badge: f.path === state.root ? '当前' : '',
+      removeTitle: '从收藏夹移除',
+      onClick: async () => {
+        const okOpen = await openFolder(f.path);
+        if (!okOpen) row.classList.add('missing');
+      },
+      onRemove: () => removeFavorite(f.path)
+    });
+    favoritesView.appendChild(row);
+  }
+  updateSidebarChrome();
+}
+
+function renderRecent() {
+  recentView.innerHTML = '';
+  if (!recents.length) {
+    panelEmpty(recentView, '还没有打开记录',
+      '打开过的文件与文件夹会记录在这里（最多 30 条），方便快速回到之前阅读的内容。');
+    updateSidebarChrome();
+    return;
+  }
+  for (const r of recents) {
+    let row;
+    row = listRow({
+      icon: r.isDir ? ICONS.dir : ICONS.file,
+      name: r.name || basename(r.path),
+      sub: r.isDir ? r.path : dirnameOf(r.path),
+      title: r.path,
+      removeTitle: '从最近打开中移除',
+      onClick: async () => {
+        if (r.isDir) {
+          const okOpen = await openFolder(r.path);
+          if (!okOpen) row.classList.add('missing');
+          return;
+        }
+        const res = await api.readFile(r.path);
+        if (!res || !res.ok) {
+          toast('文件不存在或无法读取：' + basename(r.path));
+          row.classList.add('missing');
+          return;
+        }
+        openDocument(r.path, res.content);
+      },
+      onRemove: () => {
+        recents = recents.filter(x => x.path !== r.path);
+        saveRecents();
+        renderRecent();
+      }
+    });
+    recentView.appendChild(row);
+  }
+  updateSidebarChrome();
+}
+
+/* ---------- 文档大纲 ---------- */
+let outlineEntries = [];
+let outlineRaf = 0;
+
+function renderOutline() {
+  const keepScroll = outlineView.scrollTop;
+  outlineView.innerHTML = '';
+  outlineEntries = [];
+  if (!state.active) {
+    panelEmpty(outlineView, '没有打开的文档',
+      '打开一篇 Markdown 文档后，这里会按层级列出全部标题，点击即可跳转。');
+    return;
+  }
+  const heads = Array.from(docEl.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+  if (!heads.length) {
+    panelEmpty(outlineView, '当前文档没有标题',
+      '在文档里用 # / ## 写标题后，大纲会自动生成。');
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const h of heads) {
+    const depth = Number(h.tagName.slice(1));
+    const text = (h.textContent || '').trim() || '(空标题)';
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'outline-row depth-' + depth;
+    row.style.paddingLeft = (8 + (depth - 1) * 13) + 'px';
+    row.title = text;
+    const span = document.createElement('span');
+    span.className = 'outline-text';
+    span.textContent = text;
+    row.appendChild(span);
+    row.addEventListener('click', () => jumpToHeading(h));
+    frag.appendChild(row);
+    outlineEntries.push({ h, row });
+  }
+  outlineView.appendChild(frag);
+  outlineView.scrollTop = keepScroll;
+  updateOutlineActive();
+}
+
+function jumpToHeading(h) {
+  const sc = state.editing ? docEl : docContainerEl;
+  const top = h.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - 16;
+  sc.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+
+  /* 源码分屏模式下同步滚动编辑器到对应行 */
+  const tab = getActiveTab();
+  if (state.editing && tab && tab.editMode === 'source' && !editorEl.hidden) {
+    const line = parseInt(h.getAttribute('data-line'), 10);
+    if (Number.isFinite(line)) {
+      buildSyncLineTops();
+      editorEl.scrollTop = Math.max(0, lineToEditorPixel(line) - 24);
+    }
+  }
+  outlineEntries.forEach(e => e.row.classList.toggle('active', e.h === h));
+}
+
+function updateOutlineActive() {
+  if (state.view !== 'outline' || !outlineEntries.length) return;
+  const sc = state.editing ? docEl : docContainerEl;
+  const threshold = sc.getBoundingClientRect().top + 64;
+  let idx = 0;
+  for (let i = 0; i < outlineEntries.length; i++) {
+    if (outlineEntries[i].h.getBoundingClientRect().top <= threshold) idx = i;
+    else break;
+  }
+  outlineEntries.forEach((e, i) => e.row.classList.toggle('active', i === idx));
+}
+
+function scheduleOutlineActive() {
+  if (outlineRaf) return;
+  outlineRaf = requestAnimationFrame(() => {
+    outlineRaf = 0;
+    updateOutlineActive();
+  });
+}
+
+/* 捕获阶段监听：阅读容器 / 预览区滚动的都能收到 */
+document.addEventListener('scroll', scheduleOutlineActive, true);
+
+/* ---------- 侧边栏宽度拖拽 ---------- */
+function applySidebarWidth(w) {
+  const width = Math.min(560, Math.max(220, Math.round(Number(w) || 280)));
+  document.documentElement.style.setProperty('--sidebar-w', width + 'px');
+  return width;
+}
+
+let sidebarDragging = false;
+
+sidebarResizer.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  sidebarDragging = true;
+  sidebarResizer.classList.add('dragging');
+  document.body.classList.add('resizing');
+  try { sidebarResizer.setPointerCapture(e.pointerId); } catch { /* noop */ }
+  e.preventDefault();
+});
+
+sidebarResizer.addEventListener('pointermove', (e) => {
+  if (!sidebarDragging) return;
+  cfg.sidebarW = applySidebarWidth(e.clientX);
+});
+
+['pointerup', 'pointercancel'].forEach(ev => sidebarResizer.addEventListener(ev, () => {
+  if (!sidebarDragging) return;
+  sidebarDragging = false;
+  sidebarResizer.classList.remove('dragging');
+  document.body.classList.remove('resizing');
+  saveCfg();
+}));
+
+/* ---------- 活动栏 / 标题栏按钮事件 ---------- */
+activityBar.addEventListener('click', (e) => {
+  const btn = e.target.closest('.act-btn[data-view]');
+  if (!btn) return;
+  const view = btn.dataset.view;
+  if (cfg.sidebarHidden) {
+    toggleSidebar(false);
+    if (state.view !== view) showSidebarView(view);
+    return;
+  }
+  /* 再次点击当前图标 = 收起侧边栏，把阅读区最大化 */
+  if (state.view === view) toggleSidebar(true);
+  else showSidebarView(view);
+});
+
+btnSidebarCollapse.addEventListener('click', () => toggleSidebar(true));
+btnSidebarExpand.addEventListener('click', () => toggleSidebar(false));
+
+btnFavCurrent.addEventListener('click', () => {
+  if (!state.root) { toast('先打开一个文件夹'); return; }
+  toggleFavorite(state.root);
+});
+
+btnClearRecent.addEventListener('click', () => {
+  if (!recents.length) return;
+  recents = [];
+  saveRecents();
+  renderRecent();
+  toast('已清空最近打开');
+});
+
+/* 重命名 / 删除后同步收藏与最近记录里的路径 */
+function retargetStoredPaths(oldPath, newPath) {
+  let changed = false;
+  favorites = favorites.map(f => {
+    const np = retargetPath(f.path, oldPath, newPath);
+    if (np === f.path) return f;
+    changed = true;
+    return { ...f, path: np, name: basename(np) };
+  });
+  recents = recents.map(r => {
+    const np = retargetPath(r.path, oldPath, newPath);
+    if (np === r.path) return r;
+    changed = true;
+    return { ...r, path: np, name: basename(np) };
+  });
+  if (!changed) return;
+  saveFavorites();
+  saveRecents();
+  refreshFavCurrentBtn();
+  if (state.view === 'favorites') renderFavorites();
+  else if (state.view === 'recent') renderRecent();
+}
+
+function prunePathRefs(p) {
+  const sep = pathSep(p);
+  const under = (x) => x === p || x.startsWith(p + sep);
+  const f2 = favorites.filter(f => !under(f.path));
+  const r2 = recents.filter(r => !under(r.path));
+  const changed = f2.length !== favorites.length || r2.length !== recents.length;
+  if (!changed) return;
+  favorites = f2;
+  recents = r2;
+  saveFavorites();
+  saveRecents();
+  refreshFavCurrentBtn();
+  if (state.view === 'favorites') renderFavorites();
+  else if (state.view === 'recent') renderRecent();
+  else updateSidebarChrome();
+}
+
+
 /* ---------- 外观定制 ---------- */
-const defaultCfg = { theme: 'light', fontsize: 16, width: 800, editorW: 45, sortBy: 'name', sortDir: 'asc' };
+const defaultCfg = {
+  theme: 'light',
+  fontsize: 16,
+  width: 800,
+  editorW: 45,
+  sortBy: 'name',
+  sortDir: 'asc',
+  view: 'tree',
+  sidebarHidden: false,
+  sidebarW: 280
+};
 
 function loadCfg() {
   try { return { ...defaultCfg, ...JSON.parse(localStorage.getItem('mdv-cfg') || '{}') }; }
@@ -2365,6 +2911,7 @@ function applyCfg() {
   document.documentElement.style.setProperty('--fontsize', cfg.fontsize + 'px');
   docEl.style.maxWidth = cfg.width + 'px';
   applyEditorWidth(cfg.editorW || 45);
+  cfg.sidebarW = applySidebarWidth(cfg.sidebarW || 280);
   $('#set-theme').value = cfg.theme;
   $('#set-fontsize').value = cfg.fontsize;
   $('#set-width').value = cfg.width;
@@ -2396,7 +2943,7 @@ $('#btn-collapse').addEventListener('click', () => {
   treeEl.querySelectorAll('li.open').forEach(li => li.classList.remove('open'));
   state.expanded.clear();
 });
-$('#btn-toggle-tree').addEventListener('click', () => document.body.classList.toggle('tree-hidden'));
+$('#btn-toggle-tree').addEventListener('click', () => toggleSidebar());
 $('#btn-settings').addEventListener('click', () => { settingsPanel.hidden = !settingsPanel.hidden; });
 $('#btn-close-settings').addEventListener('click', () => { settingsPanel.hidden = true; });
 $('#btn-reset').addEventListener('click', () => {
@@ -2459,6 +3006,11 @@ document.addEventListener('click', (e) => {
 
 /* ---------- 初始化 ---------- */
 applyCfg();
+state.view = SIDEBAR_VIEWS[cfg.view] ? cfg.view : 'tree';
+document.body.classList.toggle('tree-hidden', !!cfg.sidebarHidden);
+sidebarEl.inert = !!cfg.sidebarHidden;
+btnSidebarExpand.hidden = !cfg.sidebarHidden;
+showSidebarView(state.view);
 api.getVersion().then(v => { if (v) $('#about-version').textContent = v; });
 if (cfg.customCss) {
   api.readFile(cfg.customCss).then(r => { if (r.ok) initCustomCss(r.content); cssFileNameEl.textContent = cfg.customCss; });

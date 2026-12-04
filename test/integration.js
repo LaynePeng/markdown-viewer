@@ -5,6 +5,12 @@
    断言失败时打印 FAIL 并退出码 1。 */
 const { app, BrowserWindow } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+/* 每个测试进程用独立 userData：避免读到真实应用的 localStorage
+   （收藏夹 / 最近打开 / 主题等配置），也让测试可以从干净状态开始 */
+app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'mdv-test-')));
 
 app.commandLine.appendSwitch('no-sandbox');
 app.commandLine.appendSwitch('disable-gpu');
@@ -208,7 +214,7 @@ app.whenReady().then(async () => {
     const m = document.querySelector('.ctx-menu');
     return { labels: m ? Array.from(m.querySelectorAll('.ctx-item')).map(b => b.textContent) : [] };
   })()`);
-  ok(r4h.labels.includes('在系统中打开') && r4h.labels.includes('打开所在文件夹'), 'tree: 文件夹菜单项正确', r4h);
+  ok(r4h.labels.includes('在系统中打开') && r4h.labels.includes('打开所在文件夹') && r4h.labels.includes('以此为根目录') && r4h.labels.includes('收藏此文件夹'), 'tree: 文件夹菜单项正确', r4h);
 
   /* ---------- 5. 重命名对话框 + 重定向 ---------- */
   await run(`(() => {
@@ -299,6 +305,156 @@ app.whenReady().then(async () => {
   await new Promise(r => setTimeout(r, 150));
   let r6b = await run(`(() => ({ active: state.active, emptyShown: document.querySelector('#empty').hidden === false }))()`);
   ok(r6b.active === null && r6b.emptyShown, 'delete: 删除活动文件后回到空状态', r6b);
+
+  /* ---------- 7. 侧边栏：视图切换 / 收藏夹 / 大纲 / 最近打开 ---------- */
+  await run(`renderTree('/fake/root')`);
+  await new Promise(r => setTimeout(r, 200));
+
+  let r7a = await run(`(() => ({
+    view: state.view,
+    treeVisible: !document.querySelector('#tree').hidden,
+    favHidden: document.querySelector('#favorites-view').hidden,
+    outlineHidden: document.querySelector('#outline-view').hidden,
+    active: Array.from(document.querySelectorAll('.act-btn[data-view].active')).map(b => b.dataset.view)
+  }))()`);
+  ok(r7a.view === 'tree' && r7a.treeVisible && r7a.favHidden && r7a.outlineHidden && r7a.active.join() === 'tree', 'sidebar: 初始为文件树视图', r7a);
+
+  // 收藏当前根目录
+  await run(`toggleFavorite(state.root)`);
+  let r7b = await run(`(() => ({
+    count: favorites.length,
+    path: favorites[0] && favorites[0].path,
+    starOn: document.querySelector('#btn-fav-current').classList.contains('on'),
+    stored: (JSON.parse(localStorage.getItem('mdv-favorites')) || [])[0]
+  }))()`);
+  ok(r7b.count === 1 && r7b.path === '/fake/root', 'favorites: 收藏当前文件夹', r7b);
+  ok(r7b.starOn === true, 'favorites: 标题栏星标变为已收藏', r7b);
+  ok(r7b.stored && r7b.stored.path === '/fake/root', 'favorites: 已写入 localStorage', r7b);
+
+  // 切到收藏夹视图
+  await run(`document.querySelector('.act-btn[data-view="favorites"]').click()`);
+  let r7c = await run(`(() => {
+    const row = document.querySelector('#favorites-view .list-row');
+    return {
+      view: state.view,
+      rows: document.querySelectorAll('#favorites-view .list-row').length,
+      name: row && row.querySelector('.row-name').textContent,
+      hasRemove: !!(row && row.querySelector('.row-x')),
+      fav: row && row.classList.contains('is-fav'),
+      title: document.querySelector('#dir-name').textContent,
+      count: document.querySelector('#panel-count').textContent
+    };
+  })()`);
+  ok(r7c.view === 'favorites' && r7c.rows === 1 && r7c.name === 'root' && r7c.hasRemove && r7c.fav, 'favorites: 收藏项渲染（名称 / 移除按钮）', r7c);
+  ok(r7c.title === '收藏夹' && r7c.count === '1', 'favorites: 标题与计数切换', r7c);
+
+  // 点击收藏项 → 打开文件夹并回到文件树
+  await run(`document.querySelector('#favorites-view .list-row').click()`);
+  await new Promise(r => setTimeout(r, 250));
+  let r7d = await run(`(() => ({
+    view: state.view,
+    root: state.root,
+    treeVisible: !document.querySelector('#tree').hidden,
+    recents: recents.map(r => r.path)
+  }))()`);
+  ok(r7d.view === 'tree' && r7d.root === '/fake/root' && r7d.treeVisible, 'favorites: 点击收藏项打开文件夹并切回文件树', r7d);
+  ok(r7d.recents.includes('/fake/root'), 'recent: 打开文件夹写入最近记录', r7d);
+
+  // 再次点击当前视图图标 → 收起（最大化阅读区）
+  await run(`document.querySelector('.act-btn[data-view="tree"]').click()`);
+  let r7e = await run(`(() => ({
+    hidden: document.body.classList.contains('tree-hidden'),
+    expandVisible: !document.querySelector('#btn-sidebar-expand').hidden,
+    saved: JSON.parse(localStorage.getItem('mdv-cfg')).sidebarHidden
+  }))()`);
+  ok(r7e.hidden === true && r7e.expandVisible === true, 'sidebar: 再次点击当前图标收起', r7e);
+  ok(r7e.saved === true, 'sidebar: 收起状态持久化', r7e);
+
+  // 展开按钮 / ⌘B 恢复
+  await run(`document.querySelector('#btn-sidebar-expand').click()`);
+  let r7f = await run(`!document.body.classList.contains('tree-hidden')`);
+  ok(r7f === true, 'sidebar: 展开按钮恢复侧边栏', r7f);
+
+  await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', metaKey: true, bubbles: true, cancelable: true }))`);
+  let r7g = await run(`document.body.classList.contains('tree-hidden')`);
+  ok(r7g === true, 'sidebar: ⌘B 收起', r7g);
+  await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', metaKey: true, bubbles: true, cancelable: true }))`);
+  let r7g2 = await run(`!document.body.classList.contains('tree-hidden')`);
+  ok(r7g2 === true, 'sidebar: 再次 ⌘B 展开', r7g2);
+
+  // 大纲
+  const outlineMd = '# 一级\n\n正文\n\n## 二级 A\n\n### 三级\n\n## 二级 B\n';
+  await run(`addTab('/fake/root/b.md', ${JSON.stringify(outlineMd)})`);
+  await new Promise(r => setTimeout(r, 100));
+  await run(`document.querySelector('.act-btn[data-view="outline"]').click()`);
+  let r7h = await run(`(() => ({
+    rows: Array.from(document.querySelectorAll('#outline-view .outline-row')).map(b => b.textContent.trim()),
+    depths: Array.from(document.querySelectorAll('#outline-view .outline-row')).map(b => b.className)
+  }))()`);
+  ok(r7h.rows.join('|') === '一级|二级 A|三级|二级 B', 'outline: 按标题生成大纲', r7h);
+  ok(r7h.depths[0].includes('depth-1') && r7h.depths[2].includes('depth-3'), 'outline: 保留标题层级', r7h);
+
+  let r7i = await run(`(() => {
+    document.querySelectorAll('#outline-view .outline-row')[2].click();
+    return Array.from(document.querySelectorAll('#outline-view .outline-row')).findIndex(b => b.classList.contains('active'));
+  })()`);
+  ok(r7i === 2, 'outline: 点击标题高亮对应项', r7i);
+
+  // 最近打开（文件）
+  await run(`openLocal('/fake/root/b.md', true)`);
+  await new Promise(r => setTimeout(r, 150));
+  await run(`document.querySelector('.act-btn[data-view="recent"]').click()`);
+  let r7j = await run(`(() => ({
+    rows: document.querySelectorAll('#recent-view .list-row').length,
+    first: document.querySelector('#recent-view .row-name').textContent,
+    title: document.querySelector('#dir-name').textContent,
+    clearVisible: !document.querySelector('#btn-clear-recent').hidden
+  }))()`);
+  ok(r7j.rows === 2 && r7j.first === 'b.md' && r7j.title === '最近打开' && r7j.clearVisible, 'recent: 打开文件后出现在最近列表', r7j);
+
+  await run(`document.querySelector('#btn-clear-recent').click()`);
+  let r7k = await run(`(() => ({
+    rows: document.querySelectorAll('#recent-view .list-row').length,
+    empty: !!document.querySelector('#recent-view .panel-empty'),
+    stored: JSON.parse(localStorage.getItem('mdv-recents') || '[]').length
+  }))()`);
+  ok(r7k.rows === 0 && r7k.empty && r7k.stored === 0, 'recent: 清空最近打开', r7k);
+
+  // 移除收藏
+  await run(`document.querySelector('.act-btn[data-view="favorites"]').click()`);
+  await run(`document.querySelector('#favorites-view .row-x').click()`);
+  let r7l = await run(`(() => ({
+    count: favorites.length,
+    empty: !!document.querySelector('#favorites-view .panel-empty'),
+    stored: JSON.parse(localStorage.getItem('mdv-favorites') || '[]').length,
+    starOn: document.querySelector('#btn-fav-current').classList.contains('on')
+  }))()`);
+  ok(r7l.count === 0 && r7l.empty && r7l.stored === 0, 'favorites: 移除收藏并清空持久化', r7l);
+  ok(r7l.starOn === false, 'favorites: 移除后星标复位', r7l);
+
+  // 侧边栏宽度
+  let r7m = await run(`(() => { cfg.sidebarW = applySidebarWidth(360); return { w: getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w').trim(), cfg: cfg.sidebarW }; })()`);
+  ok(r7m.w === '360px' && r7m.cfg === 360, 'sidebar: 宽度可调整', r7m);
+  let r7n = await run(`applySidebarWidth(50)`);
+  ok(r7n === 220, 'sidebar: 宽度限制最小 220px', r7n);
+
+  // 重命名 / 删除时同步收藏与最近记录
+  let r7o = await run(`(() => {
+    favorites = [{ path: '/fake/root/old', name: 'old' }];
+    recents = [{ path: '/fake/root/old/a.md', name: 'a.md', isDir: false }];
+    retargetStoredPaths('/fake/root/old', '/fake/root/new');
+    const renamed = favorites[0].path + '|' + favorites[0].name + '|' + recents[0].path + '|' + recents[0].name;
+    prunePathRefs('/fake/root/new');
+    return {
+      renamed,
+      favs: favorites.length,
+      recents: recents.length,
+      storedFavs: JSON.parse(localStorage.getItem('mdv-favorites') || '[]').length,
+      storedRecents: JSON.parse(localStorage.getItem('mdv-recents') || '[]').length
+    };
+  })()`);
+  ok(r7o.renamed === '/fake/root/new|new|/fake/root/new/a.md|a.md', 'favorites: 重命名后路径同步', r7o);
+  ok(r7o.favs === 0 && r7o.recents === 0 && r7o.storedFavs === 0 && r7o.storedRecents === 0, 'favorites: 删除后清理失效记录', r7o);
 
   console.log(failures === 0 ? 'ALL TESTS PASSED' : failures + ' TEST(S) FAILED');
   app.exit(failures === 0 ? 0 : 1);

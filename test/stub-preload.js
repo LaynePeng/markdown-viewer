@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld('mdv', {
   chooseDir: () => Promise.resolve({ ok: false }),
   chooseFile: () => Promise.resolve({ ok: false }),
   readDir: (d) => Promise.resolve(listDir(d)),
-  readFile: (f) => Promise.resolve(f && baseOf(f) === 'a.md' ? { ok: true, content: '# A\n' } : { ok: false }),
+  readFile: (f) => Promise.resolve(f && /\.(md|markdown|mdown|mkd)$/i.test(f) ? { ok: true, content: '# ' + baseOf(f) + '\n' } : { ok: false }),
   writeFile: () => Promise.resolve({ ok: false }),
   watchFile: () => Promise.resolve({ ok: true }),
   openExternal: () => Promise.resolve({ ok: true }),
