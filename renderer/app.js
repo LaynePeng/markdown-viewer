@@ -500,7 +500,8 @@ const blockMathExt = {
     return m ? m.index : undefined;
   },
   tokenizer(src) {
-    const m = /^\$\$[ \t]*\n?([\s\S]+?)\n?\$\$(?:\n|$)/.exec(src);
+    /* 闭合的 $$ 之后不要求换行/文件尾：否则 "$$公式$$ 说明文字" 这类写法会被当成普通段落原样输出 */
+    const m = /^\$\$[ \t]*\n?([\s\S]+?)\n?[ \t]*\$\$/.exec(src);
     if (m) return { type: 'blockMath', raw: m[0], text: m[1].trim() };
   },
   renderer(token) {
