@@ -888,6 +888,7 @@ body.resizing, body.resizing * { user-select: none; cursor: col-resize; }
 #wysiwyg[hidden] { display: none; }
 #wysiwyg:focus { outline: none; }
 #wysiwyg img { max-width: 100%; cursor: default; }
+#doc img.mdv-zoomable { cursor: zoom-in; }
 #wysiwyg table { border-collapse: collapse; }
 #wysiwyg th, #wysiwyg td { border: 1px solid var(--borderColor-default); padding: 4px 10px; }
 #wysiwyg pre { position: relative; }
@@ -1412,6 +1413,14 @@ body[data-theme="dark"] .ctx-item.danger:hover {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+.zoom-stage img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 /* ---------- About 弹窗 ---------- */

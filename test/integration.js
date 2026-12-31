@@ -480,6 +480,72 @@ app.whenReady().then(async () => {
   ok(r7o.renamed === '/fake/root/new|new|/fake/root/new/a.md|a.md', 'favorites: 重命名后路径同步', r7o);
   ok(r7o.favs === 0 && r7o.recents === 0 && r7o.storedFavs === 0 && r7o.storedRecents === 0, 'favorites: 删除后清理失效记录', r7o);
 
+  /* ---------- 8. 图片点击放大（与 Mermaid 共用缩放查看器） ---------- */
+  const imgSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>').toString('base64');
+  const imgUrl = 'data:image/svg+xml;base64,' + imgSvg;
+  const imgMd = '# 图片\n\n![示例图](' + imgUrl + ')\n\n[![链接图](' + imgUrl + ')](https://example.com)\n';
+  await run(`addTab('/fake/root/img.md', ${JSON.stringify(imgMd)})`);
+  // 隐藏窗口里 lazy 图片可能不触发加载，测试中改为立即加载
+  await run(`docEl.querySelectorAll('img.mdv-zoomable').forEach(i => { i.loading = 'eager'; })`);
+  await new Promise(r => setTimeout(r, 300));
+  let r8a = await run(`(() => ({
+    count: docEl.querySelectorAll('img.mdv-zoomable').length,
+    loaded: Array.from(docEl.querySelectorAll('img.mdv-zoomable')).map(i => i.complete && i.naturalWidth > 0),
+    cursor: getComputedStyle(docEl.querySelector('img.mdv-zoomable')).cursor
+  }))()`);
+  ok(r8a.count === 2 && r8a.loaded.every(Boolean), 'image: 预览图片标记为可放大且已加载', r8a);
+  ok(r8a.cursor === 'zoom-in', 'image: 图片悬停显示可放大光标', r8a);
+
+  await run(`docEl.querySelectorAll('img.mdv-zoomable')[0].click()`);
+  await new Promise(r => setTimeout(r, 250));
+  let r8b = await run(`(() => {
+    const stageImg = document.querySelector('#diagram-zoom .zoom-stage img');
+    return {
+      hidden: document.querySelector('#diagram-modal').hidden,
+      title: document.querySelector('#modal-title').textContent,
+      hasImg: !!stageImg,
+      src: stageImg && stageImg.getAttribute('src'),
+      w: zoomNatW,
+      h: zoomNatH,
+      scale: zoomScale,
+      stageW: zoomStage && zoomStage.style.width
+    };
+  })()`);
+  ok(r8b.hidden === false && r8b.hasImg, 'image: 点击图片打开全屏放大弹窗', r8b);
+  ok(r8b.title.includes('图片'), 'image: 弹窗标题切换为图片', r8b);
+  ok(r8b.src === imgUrl && r8b.w === 200 && r8b.h === 100, 'image: 放大视图使用原图与真实尺寸', r8b);
+  ok(r8b.scale > 0 && /px$/.test(r8b.stageW || ''), 'image: 打开后自动适应窗口', r8b);
+
+  await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  let r8c = await run(`(() => ({
+    hidden: document.querySelector('#diagram-modal').hidden,
+    empty: document.querySelector('#diagram-zoom').children.length === 0
+  }))()`);
+  ok(r8c.hidden === true && r8c.empty === true, 'image: Esc 关闭弹窗并清理内容', r8c);
+
+  // 图片包在链接里时，点击图片优先放大，不直接跳转外链
+  await run(`docEl.querySelectorAll('img.mdv-zoomable')[1].click()`);
+  await new Promise(r => setTimeout(r, 100));
+  let r8d = await run(`(() => ({
+    hidden: document.querySelector('#diagram-modal').hidden,
+    opened: window.mdv.__getCalls().filter(c => c[0] === 'openExternal').length
+  }))()`);
+  ok(r8d.hidden === false && r8d.opened === 0, 'image: 链接图片点击优先放大', r8d);
+  await run(`document.querySelector('#diagram-modal .modal-backdrop').click()`);
+
+  // 回归：Mermaid 仍使用同一弹窗
+  await run(`renderMarkdown('\\x60\\x60\\x60mermaid\\ngraph TD\\nA-->B\\n\\x60\\x60\\x60')`);
+  await new Promise(r => setTimeout(r, 600));
+  await run(`state.mermaidItems[0].wrap.click()`);
+  await new Promise(r => setTimeout(r, 250));
+  let r8e = await run(`(() => ({
+    hidden: document.querySelector('#diagram-modal').hidden,
+    title: document.querySelector('#modal-title').textContent,
+    svg: !!document.querySelector('#diagram-zoom .zoom-stage svg')
+  }))()`);
+  ok(r8e.hidden === false && r8e.title.includes('Mermaid') && r8e.svg, 'mermaid: 放大弹窗不受图片功能影响', r8e);
+  await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
   console.log(failures === 0 ? 'ALL TESTS PASSED' : failures + ' TEST(S) FAILED');
   app.exit(failures === 0 ? 0 : 1);
 }).catch(err => {

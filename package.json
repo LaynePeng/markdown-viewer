@@ -1,6 +1,6 @@
 {
   "name": "markdown-viewer",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "description": "Minimal, native, green (portable) Markdown viewer",
   "main": "main.js",
   "scripts": {

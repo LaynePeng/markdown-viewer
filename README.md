@@ -10,7 +10,7 @@
 - 文档大纲按标题层级生成，点击跳转并按滚动位置高亮当前章节
 - 双击文件 / 命令行传参 / 已运行时再次打开，均能直接定位到文件
 - 支持 GitHub 风格渲染（`marked` + `github-markdown-css`），代码高亮（`highlight.js`）
-- 支持 [Mermaid](https://mermaid.js.org/) 图表，点击图表可弹出放大视图（滚轮缩放、拖拽平移）
+- 支持 [Mermaid](https://mermaid.js.org/) 图表，点击图表或图片可弹出放大视图（滚轮缩放、拖拽平移、适应窗口）
 - 浅色 / 深色主题切换，字号与内容宽度可调，支持自定义 CSS
 - 打包后自动关联 `.md` / `.markdown` / `.mdown` / `.mkd` 文件
 

@@ -54,7 +54,7 @@ contextBridge.exposeInMainWorld('mdv', {
   readFile: (f) => Promise.resolve(f && /\.(md|markdown|mdown|mkd)$/i.test(f) ? { ok: true, content: '# ' + baseOf(f) + '\n' } : { ok: false }),
   writeFile: () => Promise.resolve({ ok: false }),
   watchFile: () => Promise.resolve({ ok: true }),
-  openExternal: () => Promise.resolve({ ok: true }),
+  openExternal: (u) => { calls.push(['openExternal', u]); return Promise.resolve({ ok: true }); },
   revealItem: (p) => { calls.push(['reveal', p]); return Promise.resolve({ ok: true }); },
   openPath: (p) => { calls.push(['open', p]); return Promise.resolve({ ok: true }); },
   renameItem: (oldPath, newName) => {

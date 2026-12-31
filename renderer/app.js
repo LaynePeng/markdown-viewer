@@ -15,6 +15,7 @@ const settingsPanel = $('#settings-panel');
 const cssFileName = $('#cssfile-name');
 const modalEl = $('#diagram-modal');
 const zoomBody = $('#diagram-zoom');
+const modalTitleEl = $('#modal-title');
 const btnEdit = $('#btn-edit');
 const btnSave = $('#btn-save');
 const editorEl = $('#editor');
@@ -592,6 +593,7 @@ function renderMarkdown(content) {
     if (!src) return;
     const abs = resolveAssetUrl(src);
     if (abs !== src) img.setAttribute('src', abs);
+    img.classList.add('mdv-zoomable');
   });
   collectMermaid();
   state.plantumlItems = window.mdvPlantUml ? window.mdvPlantUml.collectPlantUml(docEl) : [];
@@ -756,6 +758,12 @@ async function openLinkTab(filePath) {
 }
 
 docEl.addEventListener('click', (e) => {
+  const img = e.target.closest('img.mdv-zoomable');
+  if (img) {
+    e.preventDefault();
+    openImage(img);
+    return;
+  }
   const a = e.target.closest('a');
   if (!a) return;
   const href = a.getAttribute('href');
@@ -1089,22 +1097,49 @@ let zoomPanY = 0;
 let zoomNatW = 800;
 let zoomNatH = 600;
 let zoomStage = null;
+let imageOpenSeq = 0;
+
+function openZoomView(node, natW, natH, title) {
+  zoomNatW = natW || 800;
+  zoomNatH = natH || 600;
+  zoomBody.innerHTML = '';
+  zoomStage = document.createElement('div');
+  zoomStage.className = 'zoom-stage';
+  zoomStage.appendChild(node);
+  zoomBody.appendChild(zoomStage);
+  modalTitleEl.textContent = title;
+  modalEl.hidden = false;
+  zoomFit = 1;
+  zoomScale = 1;
+  requestAnimationFrame(fitDiagram);
+}
 
 function openDiagram(wrap) {
   const svg = wrap.querySelector('svg');
   if (!svg) return;
   const vb = svg.viewBox.baseVal;
-  zoomNatW = (vb && vb.width) || Number(svg.getAttribute('width')) || 800;
-  zoomNatH = (vb && vb.height) || Number(svg.getAttribute('height')) || 600;
-  zoomBody.innerHTML = '';
-  zoomStage = document.createElement('div');
-  zoomStage.className = 'zoom-stage';
-  zoomStage.appendChild(svg.cloneNode(true));
-  zoomBody.appendChild(zoomStage);
-  modalEl.hidden = false;
-  zoomFit = 1;
-  zoomScale = 1;
-  requestAnimationFrame(fitDiagram);
+  const natW = (vb && vb.width) || Number(svg.getAttribute('width')) || 800;
+  const natH = (vb && vb.height) || Number(svg.getAttribute('height')) || 600;
+  openZoomView(svg.cloneNode(true), natW, natH, 'Mermaid 图 · 滚轮缩放 · 拖动平移');
+}
+
+function openImage(img) {
+  if (!img || !img.getAttribute('src')) return;
+  const seq = ++imageOpenSeq;
+  const show = () => {
+    if (seq !== imageOpenSeq) return;
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    const clone = document.createElement('img');
+    clone.src = img.currentSrc || img.src;
+    clone.alt = img.alt || '';
+    clone.draggable = false;
+    openZoomView(clone, img.naturalWidth, img.naturalHeight, '图片 · 滚轮缩放 · 拖动平移');
+  };
+  if (img.complete && img.naturalWidth) {
+    show();
+    return;
+  }
+  img.addEventListener('load', show, { once: true });
 }
 
 function fitDiagram() {
@@ -1174,6 +1209,7 @@ $('#zoom-fit').addEventListener('click', fitDiagram);
 window.addEventListener('resize', () => { if (!modalEl.hidden) fitDiagram(); });
 
 function closeDiagram() {
+  imageOpenSeq++;
   modalEl.hidden = true;
   zoomBody.innerHTML = '';
   zoomStage = null;
