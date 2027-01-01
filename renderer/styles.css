@@ -1530,3 +1530,402 @@ body[data-theme="dark"] .ctx-item.danger:hover {
 ::-webkit-scrollbar-thumb { background: var(--sidebar-border); border-radius: 5px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- 打印 / 导出 PDF -------------------------------------------
+   打印时只保留 #doc 的内容，屏幕上的应用壳（侧栏 / 标题栏 / 标签页 /
+   编辑区 / 弹窗）全部隐藏。关键点：
+   1. 应用壳是 100vh + overflow:hidden 的定高布局，打印时必顶展开成流式，
+      否则只能打出第一屏；同样必须把各级 overflow 复位成 visible，
+      否则长文档会被滚动容器裁掉。
+   2. 深色主题 / 搜索高亮 / 悬停态全部置为浅色中性，不依赖变量。
+   3. Mermaid / PlantUML / 图片不得被跨页切开；代码块与表格允许换行避免裁切。
+   4. 打印时固定为浅色（body[data-print-light] 用于渲染进程临时切换）。
+
+   注意：这里故意不写 @page { size }。一旦 CSS 里声明了纸张尺寸，
+   printToPDF 的 pageSize / landscape 就会被忽略（preferCSSPageSize 或
+   @page 规则优先），应用内选的纸张与方向就失效了。页边距同样交给
+   printToPDF 的 margins 参数，保证预览与实际打印一致。 */
+@media print {
+  html, body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #1f2328 !important;
+    font-size: 12pt;
+  }
+
+  body[data-theme="dark"] {
+    --bg: #ffffff;
+    --fg: #1f2328;
+    --sidebar-bg: #ffffff;
+    --sidebar-border: #d1d9e0;
+    --hover: transparent;
+    --active: transparent;
+    --accent: #0969da;
+    --muted: #59636e;
+    --header-bg: #ffffff;
+    --code-bg: #f6f8fa;
+    --btn-border: #d1d9e0;
+    color-scheme: light;
+  }
+  body[data-theme="dark"] #doc {
+    color-scheme: light;
+    --bgColor-default: #ffffff;
+    --bgColor-muted: #f6f8fa;
+    --bgColor-neutral-muted: #818b981f;
+    --borderColor-default: #d1d9e0;
+    --borderColor-muted: #d1d9e0b3;
+    --borderColor-neutral-muted: #d1d9e0b3;
+    --fgColor-default: #1f2328;
+    --fgColor-muted: #59636e;
+    --fgColor-accent: #0969da;
+  }
+
+  #app {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  /* 隐藏应用壳：侧栏、顶栏、标签页、查找条、编辑区、分割线、空状态、弹窗、拖放层 */
+  #sidebar,
+  #sidebar-resizer,
+  #content-head,
+  #tab-bar,
+  #find-bar,
+  #editor-pane,
+  #divider,
+  #empty,
+  #settings-panel,
+  #drop-overlay,
+  #diagram-modal,
+  #about-modal,
+  #insert-modal,
+  #print-preview-modal,
+  #mdv-toast,
+  .ctx-menu {
+    display: none !important;
+  }
+
+  #content {
+    display: block !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  #doc-container {
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  #doc.markdown-body:not([hidden]) {
+    display: block !important;
+    max-width: none !important;
+    width: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    font-size: 11.5pt;
+    line-height: 1.6;
+    background: #ffffff !important;
+    color: #1f2328 !important;
+  }
+
+  #doc.markdown-body * {
+    text-shadow: none !important;
+    box-shadow: none !important;
+  }
+
+  /* 链接：保留蓝色，不把 URL 展开到正文（长 URL 会把版面撞开） */
+  #doc.markdown-body a {
+    color: #0969da !important;
+    text-decoration: underline;
+  }
+
+  /* 跨页控制：标题不与下文分离，表格行 / 图 / 代码块尽量不断开 */
+  #doc.markdown-body h1,
+  #doc.markdown-body h2,
+  #doc.markdown-body h3,
+  #doc.markdown-body h4,
+  #doc.markdown-body h5,
+  #doc.markdown-body h6 {
+    break-after: avoid-page;
+    page-break-after: avoid;
+    break-inside: avoid;
+  }
+
+  #doc.markdown-body img,
+  #doc.markdown-body svg,
+  #doc.markdown-body .mermaid-wrap,
+  #doc.markdown-body .plantuml-wrap,
+  #doc.markdown-body .katex-display,
+  #doc.markdown-body tr,
+  #doc.markdown-body blockquote,
+  #doc.markdown-body pre {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* 图片与图表：只受页宽约束，保证完整打印 */
+  #doc.markdown-body img,
+  #doc.markdown-body .mermaid-wrap svg,
+  #doc.markdown-body .plantuml-wrap svg {
+    max-width: 100% !important;
+    height: auto !important;
+    display: block;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  #doc.markdown-body .mermaid-wrap,
+  #doc.markdown-body .plantuml-wrap {
+    margin: 12pt 0;
+    padding: 0;
+    border: none !important;
+    background: transparent !important;
+    text-align: center;
+  }
+
+  /* 渲染失败卡片：打印时保留错误信息但去掉悬停装饰 */
+  #doc.markdown-body .mermaid-wrap.mermaid-error {
+    text-align: left;
+  }
+
+  /* 代码块：去掉横向滚动，长行折行以免被裁切 */
+  #doc.markdown-body pre,
+  #doc.markdown-body pre code,
+  #doc.markdown-body pre code.hljs {
+    overflow: visible !important;
+    max-height: none !important;
+    white-space: pre-wrap !important;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  #doc.markdown-body pre {
+    background: #f6f8fa !important;
+    border: 1px solid #d1d9e0 !important;
+    border-radius: 6px !important;
+    padding: 10pt !important;
+  }
+
+  #doc.markdown-body code {
+    background: #f6f8fa !important;
+    color: #1f2328 !important;
+  }
+
+  /* 表格：去掉横向滚动容器，宽表折行 */
+  #doc.markdown-body table {
+    display: table !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+    table-layout: auto;
+    word-break: break-word;
+  }
+
+  #doc.markdown-body th,
+  #doc.markdown-body td {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  #doc.markdown-body table tr {
+    background: transparent !important;
+  }
+
+  #doc.markdown-body table tr:nth-child(2n) {
+    background: #f6f8fa !important;
+  }
+
+  /* 块引用 / 分隔线 / 任务列表复选框 */
+  #doc.markdown-body blockquote {
+    color: #59636e !important;
+    border-left: 3pt solid #d1d9e0 !important;
+  }
+
+  #doc.markdown-body hr {
+    background: #d1d9e0 !important;
+    height: 1px !important;
+  }
+
+  /* 搜索高亮：打印不带黄底 */
+  #doc mark.mdv-find,
+  #doc mark.mdv-find-current {
+    background: transparent !important;
+    color: inherit !important;
+  }
+
+  /* 打印不需要悬停反馈，移除所有过渡与光标变化 */
+  #doc *,
+  #doc *::before,
+  #doc *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  #doc img.mdv-zoomable { cursor: default; }
+}
+
+/* ---------- 内置打印预览弹窗 ---------- */
+#print-preview-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 230;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+#print-preview-modal[hidden] { display: none; }
+
+.pp-box {
+  width: 96vw;
+  height: 94vh;
+  max-width: none;
+  max-height: none;
+}
+
+.pp-pages {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+}
+
+.pp-zoom-val {
+  min-width: 46px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-body {
+  position: relative;
+  overflow: auto;
+  background: var(--sidebar-border);
+  padding: 24px 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.pp-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.pp-page {
+  position: relative;
+  flex: none;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .28);
+  overflow: hidden;
+}
+
+.pp-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pp-page-num {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  font-size: 11px;
+  color: #8b949e;
+  background: rgba(255, 255, 255, .82);
+  border-radius: 3px;
+  padding: 1px 5px;
+  pointer-events: none;
+}
+
+.pp-loading {
+  margin: auto;
+  color: var(--muted);
+  font-size: 14px;
+  padding: 40px 20px;
+  text-align: center;
+  line-height: 1.7;
+}
+.pp-loading[hidden] { display: none; }
+
+.pp-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--sidebar-border);
+  background: var(--bg);
+}
+
+.pp-hint { font-size: 12px; color: var(--muted); }
+.pp-actions { display: flex; gap: 8px; align-items: center; }
+
+/* 第一行：打印机 + 页面设置（纸张 / 方向 / 份数） */
+.pp-opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pp-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.pp-opt select,
+.pp-opt input {
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 8px;
+  border: 1px solid var(--btn-border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  outline: none;
+}
+.pp-opt select { cursor: pointer; text-overflow: ellipsis; }
+.pp-opt select:hover,
+.pp-opt input:hover { border-color: var(--accent); }
+.pp-opt select:focus-visible,
+.pp-opt input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pp-opt select:disabled { opacity: .6; cursor: default; }
+
+/* 打印机下拉框最长，其他控件窄一些 */
+#pp-printer-select { max-width: 300px; min-width: 150px; }
+#pp-copies { width: 62px; text-align: center; font-variant-numeric: tabular-nums; }
+#pp-page-ranges { width: 140px; font-variant-numeric: tabular-nums; }
+#pp-page-ranges::placeholder { color: var(--muted); opacity: .8; }
+
+/* 第二行：提示文字 + 动作按钮 */
+.pp-foot .pp-hint { margin-right: auto; }
+
+.btn-primary {
+  border-color: var(--accent);
+  color: #ffffff;
+  background: var(--accent);
+}
+.btn-primary:hover {
+  border-color: var(--accent);
+  color: #ffffff;
+  filter: brightness(1.08);
+}
+

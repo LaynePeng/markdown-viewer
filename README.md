@@ -11,6 +11,7 @@
 - 双击文件 / 命令行传参 / 已运行时再次打开，均能直接定位到文件
 - 支持 GitHub 风格渲染（`marked` + `github-markdown-css`），代码高亮（`highlight.js`）
 - 支持 [Mermaid](https://mermaid.js.org/) 图表，点击图表或图片可弹出放大视图（滚轮缩放、拖拽平移、适应窗口）
+- 支持打印与导出 PDF（`⌘/Ctrl+P` / `⌘/Ctrl+Shift+P`）：先弹内置打印预览（按页渲染、可缩放），确认后打印或导出；Mermaid 图表与图片一并输出
 - 浅色 / 深色主题切换，字号与内容宽度可调，支持自定义 CSS
 - 打包后自动关联 `.md` / `.markdown` / `.mdown` / `.mkd` 文件
 
@@ -64,7 +65,7 @@ macOS 脚本支持指定架构：`./tools/build-macos.sh --arm64`（Apple Silico
 
 ```bash
 node scripts/build-hljs.cjs   # 打包 highlight.js（内置 25 种语言）
-node scripts/sync-vendor.cjs  # 同步其余静态资源
+node scripts/sync-vendor.cjs  # 同步其余静态资源（含 pdf.js）
 ```
 
 ## 技术栈

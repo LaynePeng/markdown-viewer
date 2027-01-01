@@ -62,7 +62,7 @@
         }, (msg) => {
           showError(it.wrap, msg);
           resolve();
-        }, { dark: document.body.dataset.theme === 'dark' });
+        }, { dark: document.body.dataset.printLight === '1' ? false : document.body.dataset.theme === 'dark' });
       } catch (err) {
         showError(it.wrap, err && err.message ? err.message : String(err));
         resolve();
@@ -70,9 +70,9 @@
     });
   }
 
-  /* 串行渲染（引擎有共享内部状态，多个图不能并发渲染） */
+  /* 串行渲染（引擎有共享内部状态，多个图不能并发渲染）；返回队列 promise 便于调用方等待 */
   function renderPlantUml(items) {
-    if (!items || items.length === 0) return;
+    if (!items || items.length === 0) return Promise.resolve();
     renderQueue = renderQueue.then(async () => {
       let engine;
       try {
@@ -87,6 +87,7 @@
     }).catch(err => {
       console.error('PlantUML 渲染错误：', err);
     });
+    return renderQueue;
   }
 
   window.mdvPlantUml = { collectPlantUml, renderPlantUml };

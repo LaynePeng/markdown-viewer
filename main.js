@@ -5,7 +5,6 @@ const { execFile } = require('child_process');
 const os = require('os');
 const { pathToFileURL } = require('url');
 
-const GITHUB_URL = 'https://github.com/LaynePeng/markdown-viewer';
 const INDEX_URL = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
 
 let mainWindow = null;
@@ -111,6 +110,28 @@ function setupMenu() {
     label: '关于 Markdown Viewer',
     click: showAbout
   };
+  /* 打印 / 导出：菜单快捷键（CmdOrCtrl+P / CmdOrCtrl+Shift+P）会先于渲染进程
+     的 keydown 被菜单捕获，所以统一走 IPC 通知渲染进程执行，避免双路径。 */
+  const printItem = {
+    label: '打印…',
+    accelerator: 'CmdOrCtrl+P',
+    click: () => mainWindow?.webContents.send('menu-command', 'print')
+  };
+  const exportPdfItem = {
+    label: '导出为 PDF…',
+    accelerator: 'CmdOrCtrl+Shift+P',
+    click: () => mainWindow?.webContents.send('menu-command', 'export-pdf')
+  };
+  const fileMenu = {
+    label: '文件',
+    submenu: [
+      ...(isMac ? [{ role: 'close' }] : []),
+      { type: 'separator' },
+      printItem,
+      exportPdfItem,
+      ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit' }])
+    ]
+  };
   const template = [
     ...(isMac ? [{
       label: app.name,
@@ -126,7 +147,7 @@ function setupMenu() {
         { role: 'quit' }
       ]
     }] : []),
-    { role: 'fileMenu' },
+    fileMenu,
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
@@ -141,11 +162,6 @@ function sendOpen(filePath) {
   mainWindow.webContents.send('open-file', filePath);
   mainWindow.focus();
 }
-
-ipcMain.on('open-directory', (e, dir) => {
-
-  mainWindow?.webContents.send('open-directory', dir);
-});
 
 ipcMain.handle('choose-open-file', async () => {
   const r = await dialog.showOpenDialog(mainWindow, {
@@ -214,11 +230,17 @@ ipcMain.handle('reveal-item', (_e, targetPath) => {
   return { ok: true };
 });
 
-ipcMain.handle('open-path', (_e, targetPath) => {
+ipcMain.handle('open-path', async (_e, targetPath) => {
   if (!validLocalPath(targetPath)) return { ok: false, error: '无效路径' };
-  const errMsg = shell.openPath(targetPath);
-  if (errMsg) return { ok: false, error: '打开失败：' + errMsg };
-  return { ok: true };
+  /* shell.openPath 返回 Promise<string>（错误信息，空串表示成功），
+     不 await 会拿到 Promise 对象，导致永远报「打开失败：[object Promise]」 */
+  try {
+    const errMsg = await shell.openPath(targetPath);
+    if (errMsg) return { ok: false, error: '打开失败：' + errMsg };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: '打开失败：' + ((err && err.message) || String(err)) };
+  }
 });
 
 ipcMain.handle('rename-item', async (_e, oldPath, newName) => {
@@ -331,6 +353,285 @@ ipcMain.handle('watch-file', (_e, filePath) => {
     startWatching(filePath);
   }
   return { ok: true };
+});
+
+/* ---------- 打印 / 导出 PDF ----------
+   打印与导出都直接用渲染进程当前的文档（已渲染好的 Mermaid / PlantUML /
+   图片都存在于 DOM 中），打印样式由 renderer/styles.css 的 @media print 负责。
+   PDF 生成走 printToPDF，与平台无关（Windows / macOS / Linux 同一份代码），
+   内置打印预览也直接渲染这份 PDF，所以「预览 = 实际打印结果」。 */
+
+const PDF_FOOTER = '<div style="width:100%;padding:0 12mm;font-size:9px;color:#8b949e;'
+  + 'font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',\'PingFang SC\',\'Microsoft YaHei\',sans-serif;'
+  + 'display:flex;justify-content:space-between;">'
+  + '<span class="title"></span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>';
+
+/* 纸张/方向/边距的合法值（前端传什么都要在这里兜一道） */
+const PAPER_SIZES = new Set(['A3', 'A4', 'A5', 'Letter', 'Legal']);
+const PAGE_MARGINS = { top: 0.55, bottom: 0.63, left: 0.47, right: 0.47 }; /* 英寸，与页脚模板的 12mm 内边距对齐 */
+
+/* 解析「打印页码」输入：支持 `1-3,5` 这种写法，返回 1-based 的闭区间列表。
+   分隔符宽容一些（中文逗号/分号/顿号/空格），区间内的短横线也接受全角。
+   顺序很重要：先把横线统一成 `-` 并去掉它两侧的空格（例：`1 - 3` → `1-3`），
+   否则空格会被当成项分隔符拆成 `1`、`-`、`3`。 */
+function parsePageRanges(input) {
+  const raw = String(input == null ? '' : input).trim();
+  if (!raw) return { ok: true, list: [], str: '' };
+  const norm = raw
+    .replace(/[–—~～\u2010-\u2015]+/g, '-')
+    .replace(/\s*-\s*/g, '-')
+    .replace(/[，、;；\s]+/g, ',')
+    .replace(/,+/g, ',')
+    .replace(/^,|,$/g, '');
+  const list = [];
+  for (const part of norm.split(',')) {
+    if (!part) continue;
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!m) return { ok: false, error: '页码格式无法识别：' + part };
+    let from = parseInt(m[1], 10);
+    let to = m[2] ? parseInt(m[2], 10) : from;
+    if (from < 1 || to < 1) return { ok: false, error: '页码必须从 1 开始' };
+    if (to < from) return { ok: false, error: '页码范围写反了：' + part };
+    list.push({ from, to });
+  }
+  if (!list.length) return { ok: true, list: [], str: '' };
+  list.sort((a, b) => a.from - b.from || a.to - b.to);
+  /* 排序后合并相邻/重叠区间，避免 `1-3,2-4` 这类重复输出 */
+  const merged = [list[0]];
+  for (let i = 1; i < list.length; i++) {
+    const cur = merged[merged.length - 1];
+    const nxt = list[i];
+    if (nxt.from <= cur.to + 1) cur.to = Math.max(cur.to, nxt.to);
+    else merged.push({ ...nxt });
+  }
+  const str = merged.map(r => (r.from === r.to ? String(r.from) : r.from + '-' + r.to)).join(',');
+  return { ok: true, list: merged, str };
+}
+
+function normalizePrintOpts(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const paperSize = PAPER_SIZES.has(o.paperSize) ? o.paperSize : 'A4';
+  const landscape = o.orientation === 'landscape';
+  const copies = Math.min(Math.max(parseInt(o.copies, 10) || 1, 1), 99);
+  /* 页码区间：格式不对时不能静默当成「没有页码」——那会把用户只想要的
+     几页默默打印成整本文档。这里直接报错，让调用方把错推给用户。 */
+  const hasRangeOpt = o.pageRanges != null && String(o.pageRanges).trim() !== '';
+  const pr = parsePageRanges(o.pageRanges);
+  if (hasRangeOpt && !pr.ok) {
+    return { paperSize, landscape, copies, ranges: [], rangeStr: '', pageRangeError: pr.error };
+  }
+  return { paperSize, landscape, copies, ranges: pr.list, rangeStr: pr.str, pageRangeError: '' };
+}
+
+/* 生成打印版 PDF：打印预览、导出 PDF 共用同一套参数，保证三者版面一致。
+   注意 preferCSSPageSize 必须为 false，且 CSS 里不能写 @page size，
+   否则传入的 pageSize / landscape 会被忽略。 */
+function buildPrintPdf(wc, opts) {
+  const { paperSize, landscape, rangeStr, pageRangeError } = normalizePrintOpts(opts);
+  if (pageRangeError) return Promise.reject(new Error(pageRangeError));
+  const o = {
+    pageSize: paperSize,
+    printBackground: true,
+    preferCSSPageSize: false,
+    displayHeaderFooter: true,
+    headerTemplate: '<div></div>',
+    footerTemplate: PDF_FOOTER,
+    margins: PAGE_MARGINS,
+    generateDocumentOutline: true,
+    landscape
+  };
+  if (rangeStr) o.pageRanges = rangeStr;
+  return wc.printToPDF(o);
+}
+
+/* 内置打印预览：把当前文档渲染成与打印完全一致的 PDF，返回给渲染进程用
+   pdf.js 自己画（不依赖系统对话框的预览面板，那个在 Windows 上经常是空的） */
+ipcMain.handle('print-preview', async (e, opts) => {
+  try {
+    const data = await buildPrintPdf(e.sender, opts);
+    return { ok: true, data: data.toString('base64') };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || String(err) };
+  }
+});
+
+/* 调一次 wc.print，统一成 { ok, canceled?, timeout?, error? } 的结果。
+   timeoutMs 为 0 表示不超时（走系统对话框时不能用超时，用户可能看很久）。 */
+function runPrint(wc, printOpts, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const done = (v) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(v);
+    };
+    if (timeoutMs > 0) {
+      /* 某些虚拟打印机（Microsoft Print to PDF / XPS Document Writer 等）在静默打印时
+         会弹一个文件名输入框，回调永远不返回；加超时避免界面卡在“打印中” */
+      timer = setTimeout(() => done({ ok: false, timeout: true, error: '打印超时' }), timeoutMs);
+    }
+    try {
+      wc.print(printOpts, (success, failureReason) => {
+        if (success) { done({ ok: true }); return; }
+        const reason = String(failureReason || '');
+        if (/cancel/i.test(reason)) { done({ ok: false, canceled: true }); return; }
+        done({ ok: false, error: reason || '打印失败' });
+      });
+    } catch (err) {
+      done({ ok: false, error: (err && err.message) || String(err) });
+    }
+  });
+}
+
+/* 查打印机状态（Windows）。返回 { ok, status }；
+   status 为 Get-Printer 的 PrinterStatus 字符串（如 "Normal" / "TonerLow"）。
+   非 Windows 或查询失败时 ok=false，调用方按「无异常」处理。 */
+function queryPrinterStatus(name) {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32' || !name) { resolve({ ok: false }); return; }
+    const safe = String(name).replace(/'/g, "''");
+    execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+      `(Get-Printer -Name '${safe}' -ErrorAction SilentlyContinue).PrinterStatus`],
+      { timeout: 8000 },
+      (err, so) => {
+        if (err) { resolve({ ok: false }); return; }
+        resolve({ ok: true, status: String(so || '').trim() });
+      });
+  });
+}
+
+/* 打印机状态里带这些字样 → 驱动/系统需要人工确认才能出纸。
+   典型：碳粉不足（TonerLow）、缺纸（PaperOut）、卡纸、门未关、脱机。 */
+const NEED_CONFIRM_RE = /toner|ink|paper|jam|door|cover|tray|offline|error|intervention|output|full/i;
+
+/* 打印：传了 deviceName 就走静默打印（不弹系统对话框）—— Windows / macOS 的
+   系统打印对话框都不会给 Electron 页面渲染预览（Windows 会显示「此应用不支持
+   打印预览」），所以预览用应用内的，纸张/方向/份数也都在应用内选，确认后直接送印。
+
+   但静默打印有两个坑：
+   1) 打印机状态告警（碳粉不足、缺纸、卡纸等）—— 驱动会在队列里等人工确认，
+      静默模式没 UI，任务就卡在队列（Retained）不打印；而 wc.print 回调早已
+      返回成功，光靠失败回退拦不住。所以打印前先查状态，要人工确认就直接
+      走系统对话框（系统会弹提示，用户可点继续）。
+   2) 驱动报错/超时 —— 静默手动失败时再回退一次系统对话框。 */
+ipcMain.handle('print-page', async (e, opts) => {
+  const wc = e.sender;
+  const deviceName = opts && typeof opts.deviceName === 'string' ? opts.deviceName : '';
+  const { paperSize, landscape, copies, ranges, pageRangeError } = normalizePrintOpts(opts);
+  /* 页码写错就当场报错，不能默默地把整本文档全打出来 */
+  if (pageRangeError) return { ok: false, error: pageRangeError };
+  /* 测试用开关：关掉回退（否则会弹真实系统对话框，测试会卡住） */
+  const allowFallback = !(opts && opts.dialogFallback === false);
+
+  const printOpts = { printBackground: true, pageSize: paperSize, landscape, copies };
+  /* wc.print 的 pageRanges 是 0-based 的 {from,to} 数组（与 printToPDF 的
+     字符串形式不同），这里把 1-based 区间转过去 */
+  if (ranges.length) {
+    printOpts.pageRanges = ranges.map(r => ({ from: r.from - 1, to: r.to - 1 }));
+  }
+
+  /* 1) 指定打印机时先看它是否需要人工确认；不需要才静默打印 */
+  let warnStatus = '';
+  if (deviceName) {
+    if (allowFallback) {
+      /* printerStatus 仅测试用：直接给定状态字符串，避开查真实系统 */
+      const fake = opts && typeof opts.printerStatus === 'string' ? opts.printerStatus : null;
+      const st = fake !== null ? { ok: true, status: fake } : await queryPrinterStatus(deviceName);
+      if (st.ok && NEED_CONFIRM_RE.test(st.status || '')) {
+        /* 打印机有告警（碳粉不足等）：静默送印会在队列里卡住，直接走系统对话框 */
+        warnStatus = st.status;
+      }
+    }
+    if (!warnStatus) {
+      const silent = await runPrint(wc, { ...printOpts, silent: true, deviceName }, 30000);
+      if (silent.ok) return { ok: true };
+      if (silent.canceled) return { ok: false, canceled: true };
+      /* 打印失败（非用户取消）且允许回退：转系统对话框；否则报错 */
+      if (!allowFallback) return { ok: false, error: silent.error || '打印失败' };
+      warnStatus = silent.error || '静默打印失败';
+    }
+  }
+
+  /* 2) 系统打印对话框（系统会弹提示，用户可直接确认/继续） */
+  const viaDialog = await runPrint(wc, { ...printOpts, silent: false }, 0);
+  if (viaDialog.ok) return { ok: true, viaDialog: true, warnStatus };
+  if (viaDialog.canceled) return { ok: false, canceled: true };
+  return { ok: false, error: viaDialog.error || '打印失败' };
+});
+
+/* 取系统默认打印机名：
+   Electron 43 的 getPrintersAsync() 并不返回 isDefault（实测字段只有
+   name/displayName/description/options），各平台得自己取。 */
+function defaultPrinterName() {
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      /* 注册表 Device 值形如 "HP M283fdw,winspool,Ne01:"，取第一个逗号前的部分 */
+      execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows', '/v', 'Device'],
+        (err, so) => {
+          if (err) { resolve(''); return; }
+          const m = /Device\s+REG_SZ\s+([^,\r\n]+)/.exec(so || '');
+          resolve(m ? m[1].trim() : '');
+        });
+      return;
+    }
+    if (process.platform === 'darwin') {
+      execFile('lpstat', ['-d'], (err, so) => {
+        if (err) { resolve(''); return; }
+        const m = /system default destination:\s*(.+)/.exec(so || '');
+        resolve(m ? m[1].trim() : '');
+        });
+      return;
+    }
+    /* Linux：LPDEST / PRINTER 环境变量，或 lpstat -d */
+    if (process.env.LPDEST) { resolve(process.env.LPDEST); return; }
+    if (process.env.PRINTER) { resolve(process.env.PRINTER); return; }
+    execFile('lpstat', ['-d'], (err, so) => {
+      if (err) { resolve(''); return; }
+      const m = /system default destination:\s*(.+)/.exec(so || '');
+      resolve(m ? m[1].trim() : '');
+    });
+  });
+}
+
+/* 返回系统打印机列表（含是否为默认打印机），供应用内选择打印机 */
+ipcMain.handle('list-printers', async (e) => {
+  try {
+    const wc = e.sender;
+    if (typeof wc.getPrintersAsync !== 'function') return { ok: true, printers: [], defaultName: '' };
+    const [list, defName] = await Promise.all([wc.getPrintersAsync(), defaultPrinterName()]);
+    const printers = (list || []).map(p => ({
+      name: p.name,
+      displayName: p.displayName || p.name,
+      /* 默认标记：系统报表里带了就用它，否则按上面查到的默认打印机名匹配 */
+      isDefault: !!p.isDefault || (defName && p.name === defName)
+    }));
+    const defaultName = (printers.find(p => p.isDefault) || {}).name || (printers[0] ? printers[0].name : '');
+    return { ok: true, printers, defaultName };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || String(err), printers: [], defaultName: '' };
+  }
+});
+
+ipcMain.handle('export-pdf', async (e, opts) => {
+  const wc = e.sender;
+  const win = BrowserWindow.fromWebContents(wc);
+  const suggested = (opts && typeof opts.filename === 'string' && opts.filename.trim()) ? opts.filename.trim() : 'document.pdf';
+  const r = await dialog.showSaveDialog(win, {
+    title: '导出为 PDF',
+    defaultPath: suggested,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }]
+  });
+  if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+  try {
+    /* 导出用与预览/打印同一套纸张参数（预览里选的） */
+    const data = await buildPrintPdf(wc, opts);
+    await fs.promises.writeFile(r.filePath, data);
+    return { ok: true, path: r.filePath };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || String(err) };
+  }
 });
 
 /* ---------- 关联 Markdown 文件（设为默认打开方式） ---------- */

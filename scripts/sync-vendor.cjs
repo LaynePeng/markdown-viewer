@@ -32,3 +32,12 @@ for (const name of fs.readdirSync(katexFontsSrc)) {
   if (name.endsWith('.woff2')) fs.copyFileSync(path.join(katexFontsSrc, name), path.join(katexFontsDst, name));
 }
 console.log('copied', 'node_modules/katex/dist/fonts/*.woff2', '->', 'renderer/vendor/fonts');
+
+/* pdf.js：内置打印预览用（esm 模块 + worker，单独放子目录） */
+const pdfjsSrc = path.join(root, 'node_modules/pdfjs-dist/build');
+const pdfjsDst = path.join(vendorDir, 'pdfjs');
+fs.mkdirSync(pdfjsDst, { recursive: true });
+for (const name of ['pdf.min.mjs', 'pdf.worker.min.mjs']) {
+  fs.copyFileSync(path.join(pdfjsSrc, name), path.join(pdfjsDst, name));
+  console.log('copied', 'node_modules/pdfjs-dist/build/' + name, '->', 'renderer/vendor/pdfjs/' + name);
+}

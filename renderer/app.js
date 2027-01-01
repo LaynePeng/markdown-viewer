@@ -9,6 +9,7 @@ const filePathEl = $('#file-path');
 const titleEl = $('#file-title');
 const docEl = $('#doc');
 const docContainerEl = $('#doc-container');
+const contentEl = $('#content');
 const emptyEl = $('#empty');
 const dropOverlay = $('#drop-overlay');
 const settingsPanel = $('#settings-panel');
@@ -18,6 +19,20 @@ const zoomBody = $('#diagram-zoom');
 const modalTitleEl = $('#modal-title');
 const btnEdit = $('#btn-edit');
 const btnSave = $('#btn-save');
+const btnPrint = $('#btn-print');
+const btnPdf = $('#btn-pdf');
+const previewModal = $('#print-preview-modal');
+const ppStageEl = $('#pp-stage');
+const ppLoadingEl = $('#pp-loading');
+const ppPagesEl = $('#pp-pages');
+const ppZoomValEl = $('#pp-zoom-val');
+const ppPrinterSel = $('#pp-printer-select');
+const ppHintEl = $('#pp-hint');
+const ppPrintBtn = $('#pp-print');
+const ppPaperSel = $('#pp-paper-size');
+const ppOrientationSel = $('#pp-orientation');
+const ppCopiesInput = $('#pp-copies');
+const ppRangesInput = $('#pp-page-ranges');
 const editorEl = $('#editor');
 const editorPane = $('#editor-pane');
 const wysiwygEl = $('#wysiwyg');
@@ -55,6 +70,8 @@ const recentView = $('#recent-view');
 const sortRowEl = $('.sort-row');
 
 const state = { root: null, expanded: new Set(), active: null, mermaidItems: [], plantumlItems: [], dir: '', sortBy: 'name', sortDir: 'asc', view: 'tree' };
+/* 待完成的图表渲染（打印/导出前需要等它们画完） */
+let pendingDiagrams = Promise.resolve();
 const tabs = [];
 let activeTabId = null;
 let tabSeq = 0;
@@ -193,7 +210,7 @@ function nodeOf(it) {
 async function openLocal(p, newTab) {
   if (!isMarkdown(p)) return;
   const r = await api.readFile(p);
-  if (!r.ok) return showEmpty(p);
+  if (!r.ok) { toast('无法打开：' + basename(p)); return; }
   if (newTab) {
     addTab(p, r.content);
   } else {
@@ -202,12 +219,16 @@ async function openLocal(p, newTab) {
       switchTab(existing.id);
     } else if (tabs.length > 0) {
       const tab = getActiveTab();
-      if (tab) {
+      /* 当前标签有未保存修改时不能覆盖（会丢修改），新开一个标签页 */
+      if (tab && (tab.dirty || tab.editing)) {
+        addTab(p, r.content);
+      } else if (tab) {
         tab.filePath = p;
         tab.raw = r.content;
         tab.editorContent = r.content;
         tab.dirty = false;
         tab.editing = false;
+        tab.error = null;
         tab.scrollTop = 0;
         tab.editorScrollTop = 0;
         switchTab(tab.id);
@@ -427,7 +448,7 @@ function retargetAfterRename(oldPath, newPath) {
     api.watchFile(state.active);
   }
   if (state.root) renderTree(state.root);
-  else renderTabBar();
+  renderTabBar(); /* 重命名后标签页名称也要跟着更新（之前只在无根目录时才调） */
 }
 
 /* ---------- 轻量提示（toast） ---------- */
@@ -583,11 +604,21 @@ for (const rn of ['paragraph', 'heading', 'code', 'blockquote', 'list', 'table',
   };
 }
 
+/* 当前模式的滚动容器：阅读态是 #doc-container，编辑态是 #doc */
+function scrollEl() {
+  return state.editing ? docEl : docContainerEl;
+}
+
+/* marked 解析选项：按 GitHub 标准渲染。
+   breaks: false = 段落内的单个换行不转 <br>（GitHub 网页就是这个行为）；
+   要强制换行用行尾两个空格 / 反斜杠，或用空行分段。
+   另外 breaks: true 会让 marked 内部降速约 85%（实测 200 章：955ms → 1766ms）。 */
+const MARKED_OPTS = { gfm: true, breaks: false, renderer: mdRenderer };
+
 function renderMarkdown(content) {
-  /* 滚动容器随模式切换：编辑态是 #doc（overflow:auto），阅读态是 #doc-container */
-  const sc = state.editing ? docEl : docContainerEl;
+  const sc = scrollEl();
   const keepScroll = sc.scrollTop; /* innerHTML 重建会把滚动位置清零，先记下来 */
-  docEl.innerHTML = marked.parse(content, { gfm: true, breaks: true, renderer: mdRenderer });
+  docEl.innerHTML = marked.parse(content, MARKED_OPTS);
   docEl.querySelectorAll('img').forEach(img => {
     const src = img.getAttribute('src');
     if (!src) return;
@@ -600,8 +631,10 @@ function renderMarkdown(content) {
   docEl.querySelectorAll('pre code').forEach(b => {
     if (window.hljs && !b.classList.contains('hljs')) window.hljs.highlightElement(b);
   });
-  renderMermaid();
-  if (window.mdvPlantUml) window.mdvPlantUml.renderPlantUml(state.plantumlItems);
+  pendingDiagrams = Promise.all([
+    renderMermaid(),
+    window.mdvPlantUml ? window.mdvPlantUml.renderPlantUml(state.plantumlItems) : Promise.resolve()
+  ]).catch(() => {});
   docEl.hidden = false;
   emptyEl.hidden = true;
   sc.scrollTop = keepScroll;
@@ -646,9 +679,17 @@ function addTab(filePath, content, error) {
   return id;
 }
 
-function closeTab(tabId) {
+function closeTab(tabId, skipDirtyCheck) {
   const idx = tabs.findIndex(t => t.id === tabId);
   if (idx === -1) return;
+  const target = tabs[idx];
+  /* 未保存修改：先确认，避免误点 ✕ 就丢内容 */
+  if (!skipDirtyCheck && target && target.dirty) {
+    const label = basename(target.filePath) || '未命名文档';
+    askConfirm('关闭「' + label + '」？', '该文档有未保存的修改，关闭后会丢失。')
+      .then((yes) => { if (yes) closeTab(tabId, true); });
+    return;
+  }
   if (tabs.length === 1) {
     tabs.length = 0;
     activeTabId = null;
@@ -665,13 +706,59 @@ function closeTab(tabId) {
   renderTabBar();
 }
 
+/* 内置确认弹窗：Electron 渲染进程的 window.confirm 在窗口隐藏/失焦时可能被
+   抑制或阻塞，统一用 DOM 弹窗代替。返回 Promise<boolean> */
+function askConfirm(title, detail) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.className = 'rename-overlay';
+    const box = document.createElement('div');
+    box.className = 'ask-box';
+    const h = document.createElement('div');
+    h.className = 'rename-title';
+    h.textContent = title;
+    box.appendChild(h);
+    if (detail) {
+      const d = document.createElement('div');
+      d.className = 'ask-detail';
+      d.textContent = detail;
+      box.appendChild(d);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'rename-actions';
+    const cancel = document.createElement('button');
+    cancel.className = 'btn';
+    cancel.textContent = '取消';
+    const ok = document.createElement('button');
+    ok.className = 'btn btn-danger';
+    ok.textContent = '仍然继续';
+    actions.appendChild(cancel);
+    actions.appendChild(ok);
+    box.appendChild(actions);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+    const done = (v) => { overlay.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); done(true); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    ok.addEventListener('click', () => done(true));
+    cancel.addEventListener('click', () => done(false));
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) done(false); });
+    ok.focus();
+  });
+}
+
 function switchTab(tabId) {
   const prev = getActiveTab();
   if (prev) {
-    prev.scrollTop = docEl.scrollTop;
+    /* 滚动容器随模式切换：阅读态是 #doc-container，编辑态是 #doc。
+       只存 docEl.scrollTop 会让阅读态切回 tab 时滚动位置全丢 */
+    prev.scrollTop = (prev.editing ? docEl : docContainerEl).scrollTop;
     prev.editorScrollTop = editorEl.scrollTop;
     if (prev.id !== tabId) {
-      prev.editorContent = prev.editMode === 'wysiwyg' ? htmlToMarkdown(wysiwygEl.innerHTML) : editorEl.value;
+      prev.editorContent = currentEditorMd();
     }
   }
   activeTabId = tabId;
@@ -679,7 +766,6 @@ function switchTab(tabId) {
   if (!tab) return;
   state.active = tab.filePath;
   state.dir = tab.filePath.replace(/[\\/][^\\/]*$/, '');
-  state.raw = tab.raw;
   const nm = basename(tab.filePath);
   titleEl.hidden = false;
   titleEl.textContent = nm;
@@ -697,13 +783,16 @@ function switchTab(tabId) {
   } else {
     renderMarkdown(previewContent);
   }
-  const content = tab.editorContent != null ? tab.editorContent : tab.raw;
-  editorEl.value = content;
-  wysiwygEl.innerHTML = markdownToEditorHtml(content);
+  /* 编辑器内容只在编辑态才需要：阅读态下编辑器面板是隐藏的，
+     在这里生成 WYSIWYG HTML（markdownToEditorHtml 很贵，大文档能到秒级）
+     是白开销。进编辑态时 enterEdit() / switchEditorMode() 会自己生成。 */
   if (tab.editing) {
+    const content = tab.editorContent != null ? tab.editorContent : tab.raw;
+    editorEl.value = content;
+    wysiwygEl.innerHTML = markdownToEditorHtml(content);
     state.editing = true;
     document.body.classList.add('editing');
-    $('#content').classList.add('editing');
+    contentEl.classList.add('editing');
     editorPane.hidden = false;
     if (tab.editMode === 'source') {
       wysiwygEl.hidden = true;
@@ -716,7 +805,7 @@ function switchTab(tabId) {
   } else {
     state.editing = false;
     document.body.classList.remove('editing');
-    $('#content').classList.remove('editing');
+    contentEl.classList.remove('editing');
     editorPane.hidden = true;
     wysiwygEl.hidden = true;
     editorEl.hidden = false;
@@ -727,7 +816,9 @@ function switchTab(tabId) {
   updateModeToggleUI();
   docEl.hidden = false;
   emptyEl.hidden = true;
-  docEl.scrollTop = tab.scrollTop || 0;
+  /* 恢复该 tab 的滚动位置：阅读态滚 #doc-container，编辑态滚 #doc */
+  scrollEl().scrollTop = tab.scrollTop || 0;
+  if (state.editing) docContainerEl.scrollTop = 0;
   editorEl.scrollTop = tab.editorScrollTop || 0;
   api.watchFile(tab.filePath);
   renderTabBar();
@@ -900,6 +991,8 @@ let mermaidSeq = 0;
 let mermaidGen = 0;
 
 function mermaidTheme() {
+  /* body[data-print-light]：打印/导出期间强制浅色，避免深色主题打出满页黑底 */
+  if (document.body.dataset.printLight === '1') return 'default';
   return cfg.theme === 'dark' ? 'dark' : 'default';
 }
 
@@ -919,10 +1012,30 @@ function collectMermaid() {
   });
 }
 
+/* Mermaid 懒加载：mermaid.min.js 有 3.4MB，启动时没必要解析。
+   只在文档真的含 mermaid 代码块时才加载。 */
+let mermaidLibPromise = null;
+function loadMermaid() {
+  if (window.mermaid) return Promise.resolve(window.mermaid);
+  if (!mermaidLibPromise) {
+    mermaidLibPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/mermaid.min.js';
+      s.onload = () => resolve(window.mermaid);
+      s.onerror = () => reject(new Error('加载 mermaid 失败'));
+      document.head.appendChild(s);
+    }).catch((err) => { mermaidLibPromise = null; throw err; });
+  }
+  return mermaidLibPromise;
+}
+
 async function renderMermaid() {
-  if (!window.mermaid || state.mermaidItems.length === 0) return;
+  if (state.mermaidItems.length === 0) return;
+  let lib;
+  try { lib = await loadMermaid(); } catch { return; }
+  if (!lib) return;
   try {
-    mermaid.initialize({ startOnLoad: false, theme: mermaidTheme(), securityLevel: 'strict' });
+    lib.initialize({ startOnLoad: false, theme: mermaidTheme(), securityLevel: 'strict' });
   } catch { return; }
   const gen = ++mermaidGen;
   for (const it of state.mermaidItems) {
@@ -930,7 +1043,6 @@ async function renderMermaid() {
     await renderMermaidItem(it, gen);
   }
 }
-
 async function renderMermaidItem(it, gen) {
   const id = 'mmd-' + (++mermaidSeq);
   /* 每次渲染前复位状态：上一轮失败留下的错误样式 / 点击行为都会被清掉 */
@@ -939,7 +1051,7 @@ async function renderMermaidItem(it, gen) {
   it.wrap.innerHTML = '';
   it.wrap.onclick = () => openDiagram(it.wrap);
   try {
-    const { svg } = await mermaid.render(id, it.src);
+    const { svg } = await window.mermaid.render(id, it.src);
     if (gen !== mermaidGen) return; /* 过期结果，丢弃 */
     it.wrap.innerHTML = svg;
   } catch (err) {
@@ -1111,7 +1223,15 @@ function openZoomView(node, natW, natH, title) {
   modalEl.hidden = false;
   zoomFit = 1;
   zoomScale = 1;
-  requestAnimationFrame(fitDiagram);
+  zoomPanX = 0;
+  zoomPanY = 0;
+  /* 立即适应一次：rAF 在窗口隐藏/最小化（或被完全遮挡）时不会触发，
+     只依赖它会导致弹窗内容停在未缩放状态、舞台尺寸也没设上。
+     rAF 里再校正一次，应对刚显示时布局尚未稳定的情况。 */
+  fitDiagram();
+  requestAnimationFrame(() => {
+    if (zoomStage && !modalEl.hidden && zoomScale === zoomFit) fitDiagram();
+  });
 }
 
 function openDiagram(wrap) {
@@ -1146,6 +1266,8 @@ function fitDiagram() {
   if (!zoomStage || modalEl.hidden) return;
   const bw = zoomBody.clientWidth;
   const bh = zoomBody.clientHeight;
+  /* 容器尚未完成布局（宽/高为 0）时不要按 0 算，否则会把图缩到 0.05 倍 */
+  if (bw <= 0 || bh <= 0) return;
   zoomFit = Math.max(Math.min(bw / zoomNatW, bh / zoomNatH), 0.05);
   zoomScale = zoomFit;
   zoomPanX = 0;
@@ -1224,6 +1346,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !modalEl.hidden) closeDiagram();
   if (e.key === 'Escape' && !aboutModal.hidden) closeAbout();
   if (e.key === 'Escape' && !findBar.hidden) closeFind();
+  if (e.key === 'Escape' && !previewModal.hidden) closePrintPreview();
 });
 /* ---------- About 弹窗 ---------- */
 const GITHUB_URL = 'https://github.com/LaynePeng/markdown-viewer';
@@ -1263,6 +1386,13 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 's' || e.key === 'S') {
     e.preventDefault();
     saveDoc();
+  } else if (e.key === 'p' || e.key === 'P') {
+    /* ⌘P 打印；⌘⇧P 导出 PDF。
+       正常情况下这两组合已被原生菜单截获（走 menu-command），这里为兜底，
+       用时间戳避免两条路径重复触发。 */
+    e.preventDefault();
+    if (Date.now() - lastMenuPrintAt < 400) return;
+    if (e.shiftKey) exportPdf(); else printDocument();
   } else if (e.key === 'e' || e.key === 'E') {
     e.preventDefault();
     toggleEdit();
@@ -1321,6 +1451,10 @@ let previewTimer = null;
 
 function updateEditButtons() {
   btnEdit.disabled = !state.active;
+  const tab = getActiveTab();
+  const printable = !!state.active && !(tab && tab.error);
+  btnPrint.disabled = !printable;
+  btnPdf.disabled = !printable;
   const editing = state.editing;
   btnEdit.innerHTML = (editing
     ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M8 1.5a6.5 6.5 0 1 1-6.48 7.2.75.75 0 0 1 1.47-.3A5 5 0 1 0 8 3a.75.75 0 0 1 0 1.5H4.75a.75.75 0 0 1 0-1.5h1.9A6.48 6.48 0 0 1 8 1.5Z"/></svg>预览'
@@ -1337,7 +1471,7 @@ function enterEdit() {
   state.editing = true;
   if (tab) tab.editing = true;
   document.body.classList.add('editing');
-  $('#content').classList.add('editing');
+  contentEl.classList.add('editing');
   editorPane.hidden = false;
   if (tab) {
     const content = tab.editorContent != null ? tab.editorContent : tab.raw;
@@ -1346,6 +1480,9 @@ function enterEdit() {
     if (tab.editMode === 'source') {
       wysiwygEl.hidden = true;
       editorEl.hidden = false;
+      /* 赋值后光标在末尾，直接 focus 会把长文档滚到底部：先复位到开头 */
+      editorEl.setSelectionRange(0, 0);
+      editorEl.scrollTop = 0;
       editorEl.focus();
     } else {
       tab.editMode = 'wysiwyg';
@@ -1365,7 +1502,7 @@ function exitEdit() {
   if (tab) tab.editing = false;
   document.body.classList.remove('editing');
   document.body.classList.remove('wysiwyg-mode');
-  $('#content').classList.remove('editing');
+  contentEl.classList.remove('editing');
   editorPane.hidden = true;
   wysiwygEl.hidden = true;
   editorEl.hidden = false;
@@ -1385,7 +1522,7 @@ const dividerEl = $('#divider');
 let dividerDragging = false;
 
 function applyEditorWidth(pct) {
-  $('#content').style.setProperty('--editor-w', pct + '%');
+  contentEl.style.setProperty('--editor-w', pct + '%');
 }
 
 function setEditorWidth(pct) {
@@ -1588,11 +1725,30 @@ function syncFrom(side) {
   }
 }
 
-/* rAF 合并高频滚动事件 */
+/* rAF 在窗口最小化 / 被完全遮挡时会被节流（实测降到 ~1 秒一次，甚至不触发），
+   对滚轮/滚动这类需要「下一帧就响应」的场景会明显卡顿或干脆不响应。
+   所以配一个 setTimeout 兑底：谁先到谁执行，后到的取消。 */
+function nextFrame(fn, fallbackMs = 120) {
+  let done = false;
+  let rafId = 0;
+  let timer = 0;
+  const run = () => {
+    if (done) return;
+    done = true;
+    if (rafId) cancelAnimationFrame(rafId);
+    if (timer) clearTimeout(timer);
+    fn();
+  };
+  rafId = requestAnimationFrame(run);
+  timer = setTimeout(run, fallbackMs);
+  return run;
+}
+
+/* 合并高频滚动事件 */
 function scheduleSync(side) {
   syncPendingSide = side;
   if (syncRaf) return;
-  syncRaf = requestAnimationFrame(() => {
+  syncRaf = nextFrame(() => {
     syncRaf = 0;
     const s = syncPendingSide;
     syncPendingSide = '';
@@ -1605,7 +1761,7 @@ function scheduleRebuildSync(resync) {
   if (resync) syncResyncQueued = true;
   if (syncRebuildScheduled) return;
   syncRebuildScheduled = true;
-  requestAnimationFrame(() => {
+  nextFrame(() => {
     syncRebuildScheduled = false;
     const doResync = syncResyncQueued;
     syncResyncQueued = false;
@@ -1644,7 +1800,7 @@ let suppressUntil = 0;
 async function saveDoc() {
   if (!state.active || !state.editing || !state.dirty) return;
   const tab = getActiveTab();
-  const content = tab && tab.editMode === 'wysiwyg' ? htmlToMarkdown(wysiwygEl.innerHTML) : editorEl.value;
+  const content = currentEditorMd();
   const r = await api.writeFile(state.active, content);
   if (!r.ok) {
     alert(r.error || '保存失败');
@@ -1656,7 +1812,6 @@ async function saveDoc() {
     tab.editorContent = content;
     tab.dirty = false;
   }
-  state.raw = content;
   state.dirty = false;
   updateEditButtons();
   renderTabBar();
@@ -2259,7 +2414,7 @@ function htmlToMarkdown(html) {
 }
 
 function markdownToEditorHtml(content) {
-  return marked.parse(content, { gfm: true, breaks: true, renderer: mdRenderer });
+  return marked.parse(content, MARKED_OPTS);
 }
 
 function relPathFromDir(fromDir, toPath) {
@@ -2290,11 +2445,16 @@ function switchEditorMode(mode) {
     editorEl.value = tab.editorContent;
     wysiwygEl.hidden = true;
     editorEl.hidden = false;
+    /* 刚给 textarea 赋完值，光标在末尾；直接 focus() 会把滚动位置
+       带到文档底部（长文档体验很坑）。先回到顶部再聚焦。 */
+    editorEl.setSelectionRange(0, 0);
+    editorEl.scrollTop = 0;
   } else {
     tab.editorContent = editorEl.value;
     wysiwygEl.innerHTML = markdownToEditorHtml(tab.editorContent);
     editorEl.hidden = true;
     wysiwygEl.hidden = false;
+    wysiwygEl.scrollTop = 0;
   }
   tab.editMode = target;
   updateModeToggleUI();
@@ -2338,8 +2498,7 @@ api.onFileChanged(p => {
     if (Date.now() < suppressUntil) return;
     const tab = getActiveTab();
     if (tab && tab.editing && tab.dirty) {
-      const md = tab.editMode === 'wysiwyg' ? htmlToMarkdown(wysiwygEl.innerHTML) : editorEl.value;
-      renderMarkdown(md);
+      renderMarkdown(currentEditorMd());
       return;
     }
     const st = docEl.scrollTop;
@@ -2351,7 +2510,6 @@ api.onFileChanged(p => {
       tab.dirty = false;
       tab.error = null;
     }
-    state.raw = r.content;
     editorEl.value = r.content;
     if (tab && tab.editing && tab.editMode === 'wysiwyg') {
       wysiwygEl.innerHTML = markdownToEditorHtml(r.content);
@@ -2380,6 +2538,517 @@ async function chooseDoc() {
   const r = await api.chooseFile();
   if (r.ok) setupTreeAround(r.path);
 }
+
+/* ---------- 打印 / 导出 PDF ---------- */
+
+/* 等待 Mermaid / PlantUML 异步渲染完成（否则打印出空白占位） */
+async function waitDiagrams() {
+  try { await pendingDiagrams; } catch { /* 单个图失败不影响打印 */ }
+}
+
+/* 图片默认 loading="lazy"（渲染时固定写入），离屏图在打印前可能还没加载。
+   先强制 eager 并等待解码，避免导出的 PDF / 打印稿里缺图。 */
+function ensureImagesLoaded(timeout = 5000) {
+  const waits = [];
+  docEl.querySelectorAll('img').forEach(img => {
+    img.setAttribute('loading', 'eager');
+    if (img.complete && img.naturalWidth > 0) return;
+    waits.push(new Promise(resolve => {
+      let done = false;
+      const fin = () => {
+        if (done) return;
+        done = true;
+        img.removeEventListener('load', fin);
+        img.removeEventListener('error', fin);
+        resolve();
+      };
+      img.addEventListener('load', fin);
+      img.addEventListener('error', fin);
+      setTimeout(fin, timeout);
+      /* 重新赋值 src 激活加载（懒加载在不可见容器里不会自行开始） */
+      const src = img.getAttribute('src');
+      if (src) img.setAttribute('src', src);
+    }));
+  });
+  return Promise.all(waits);
+}
+
+/* 把编辑中尚未同步到预览的内容先渲染出来，避免打出旧稿 */
+function flushPendingEdits() {
+  if (!state.editing) return;
+  const tab = getActiveTab();
+  if (!tab || !tab.dirty) return;
+  if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
+  if (wysiwygTimer) { clearTimeout(wysiwygTimer); wysiwygTimer = null; }
+  const md = currentEditorMd();
+  tab.editorContent = md;
+  renderMarkdown(md);
+}
+
+/* 打印/导出前的统一准备：
+   1. 同步待打印的当前内容；
+   2. 深色主题下临时切浅色并重渲图表（深色图直接打印满页黑底）；
+   3. 等图表渲染完 + 所有图片加载完。 */
+async function prepareForPrint() {
+  flushPendingEdits();
+  const dark = cfg.theme === 'dark';
+  if (dark) {
+    document.body.dataset.printLight = '1';
+    pendingDiagrams = Promise.all([
+      renderMermaid(),
+      window.mdvPlantUml ? window.mdvPlantUml.renderPlantUml(state.plantumlItems) : Promise.resolve()
+    ]).catch(() => {});
+  }
+  await waitDiagrams();
+  await ensureImagesLoaded();
+}
+
+/* 打印结束后把深色主题的图表恢复回去 */
+async function cleanupAfterPrint() {
+  if (document.body.dataset.printLight !== '1') return;
+  delete document.body.dataset.printLight;
+  pendingDiagrams = Promise.all([
+    renderMermaid(),
+    window.mdvPlantUml ? window.mdvPlantUml.renderPlantUml(state.plantumlItems) : Promise.resolve()
+  ]).catch(() => {});
+  await waitDiagrams();
+}
+
+let printBusy = false;
+/* 菜单快捷键触发的时间戳：避免与渲染进程 keydown 兜底路径重复触发 */
+let lastMenuPrintAt = 0;
+
+api.onMenuCommand((cmd) => {
+  lastMenuPrintAt = Date.now();
+  if (cmd === 'print') printDocument();
+  else if (cmd === 'export-pdf') exportPdf();
+});
+
+/* 「打印」入口：先弹内置预览，确认后直接往选定的打印机静默打印 */
+async function printDocument() {
+  if (!state.active || printBusy) return;
+  openPrintPreview();
+}
+
+/* 往指定打印机静默打印（不弹系统对话框）。
+   系统打印对话框对 Electron 页面不提供预览（Windows 会显示「此应用不支持打印预览」），
+   所以预览用应用内的，确认后直接送印。 */
+async function printNow(printOpts) {
+  if (!state.active) return;
+  printBusy = true;
+  try {
+    await prepareForPrint();
+    const r = await api.printPage(printOpts && printOpts.deviceName ? printOpts : undefined);
+    if (r && r.ok) {
+      /* viaDialog: 因打印机状态告警（碳粉不足等）或静默失败，已改走系统对话框 */
+      if (r.viaDialog) toast(r.warnStatus ? '打印机状态：' + r.warnStatus + '，已用系统对话框打印' : '已通过系统打印对话框发送');
+      else toast('已发送到打印机');
+    } else if (r && !r.canceled) {
+      toast(r.error || '打印失败');
+    }
+  } catch (err) {
+    toast('打印失败：' + (err && err.message ? err.message : String(err)));
+  } finally {
+    await cleanupAfterPrint();
+    printBusy = false;
+  }
+}
+
+function pdfFileName() {
+  const src = state.active || document.title || 'document';
+  const base = basename(src).replace(/\.(md|markdown|mdown|mkd)$/i, '') || 'document';
+  return base + '.pdf';
+}
+
+async function exportPdf() {
+  if (!state.active || printBusy) return;
+  printBusy = true;
+  try {
+    await prepareForPrint();
+    const r = await api.exportPdf({ filename: pdfFileName(), ...ppParams() });
+    if (r && r.ok) toast('已导出 PDF：' + r.path);
+    else if (r && !r.canceled) toast(r.error || '导出失败');
+  } catch (err) {
+    toast('导出失败：' + (err && err.message ? err.message : String(err)));
+  } finally {
+    await cleanupAfterPrint();
+    printBusy = false;
+  }
+}
+
+/* ---------- 内置打印预览 ----------
+   系统打印对话框（wc.print）在 Windows / macOS 上都不一定有可用的预览面板，
+   所以预览自己做：用 printToPDF 生成与打印完全一致的版面，再用 pdf.js 画成 canvas。
+   只依赖 printToPDF（跨平台）与 pdf.js（与平台无关），三端行为一致。 */
+
+let ppLib = null;          /* pdf.js 模块（懒加载） */
+let ppDoc = null;          /* 当前预览的 pdf.js 文档 */
+let ppZoom = 1;
+let ppSeq = 0;             /* 预览代次：关闭/重开后旧的异步结果作废 */
+let ppRenderSeq = 0;
+let ppPageSize = { w: 595, h: 842 };
+let ppPrinters = [];       /* 本机打印机列表 */
+let ppPrinterName = '';    /* 当前选中的打印机 */
+/* 页面设置：纸张 / 方向 / 份数 / 页码。预览、导出、打印共用这一套，
+   预览用的就是同一份设置生成的 PDF，所以「预览 = 实际打印」。 */
+const ppSettings = { paperSize: 'A4', orientation: 'portrait', copies: 1, pageRanges: '' };
+
+/* 把当前页面设置读成传给主进程的参数。
+   withRanges=false 用于预览（预览始终展示全文，用户才能对照着选页码）。 */
+function ppParams(withRanges = true) {
+  const p = {
+    paperSize: ppSettings.paperSize,
+    orientation: ppSettings.orientation,
+    copies: ppSettings.copies
+  };
+  if (withRanges) p.pageRanges = ppSettings.pageRanges || '';
+  return p;
+}
+
+/* 解析页码输入（与主进程 parsePageRanges 同语义），返回
+   { ok, str, count }：str 为规范化后的范围串，count 为总页数。 */
+function parsePageRangeInput(input) {
+  const raw = String(input == null ? '' : input).trim();
+  if (!raw) return { ok: true, str: '', count: 0 };
+  const norm = raw
+    .replace(/[–—~～\u2010-\u2015]+/g, '-')
+    .replace(/\s*-\s*/g, '-')
+    .replace(/[，、;；\s]+/g, ',')
+    .replace(/,+/g, ',')
+    .replace(/^,|,$/g, '');
+  const list = [];
+  for (const part of norm.split(',')) {
+    if (!part) continue;
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!m) return { ok: false, error: '页码格式无法识别：' + part };
+    const from = parseInt(m[1], 10);
+    const to = m[2] ? parseInt(m[2], 10) : from;
+    if (from < 1 || to < 1) return { ok: false, error: '页码必须从 1 开始' };
+    if (to < from) return { ok: false, error: '页码范围写反了：' + part };
+    list.push({ from, to });
+  }
+  if (!list.length) return { ok: true, str: '', count: 0 };
+  list.sort((a, b) => a.from - b.from || a.to - b.to);
+  const merged = [list[0]];
+  for (let i = 1; i < list.length; i++) {
+    const cur = merged[merged.length - 1];
+    const nxt = list[i];
+    if (nxt.from <= cur.to + 1) cur.to = Math.max(cur.to, nxt.to);
+    else merged.push({ ...nxt });
+  }
+  let count = 0;
+  for (const r of merged) count += r.to - r.from + 1;
+  const str = merged.map(r => (r.from === r.to ? String(r.from) : r.from + '-' + r.to)).join(',');
+  return { ok: true, str, count, max: merged[merged.length - 1].to };
+}
+
+/* 加载系统打印机列表，填到预览弹窗的 <select> 里 */
+async function loadPrintersForPreview() {
+  ppPrinterSel.innerHTML = '';
+  let r;
+  try { r = await api.listPrinters(); } catch { r = null; }
+  ppPrinters = (r && r.printers) || [];
+  if (!ppPrinters.length) {
+    ppPrinterSel.disabled = true;
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '未检测到打印机';
+    ppPrinterSel.appendChild(opt);
+    ppPrintBtn.disabled = true;
+    ppHintEl.textContent = '未检测到打印机，可先「导出 PDF」后再用系统 PDF 阅读器打印';
+    return;
+  }
+  ppPrinterSel.disabled = false;
+  ppPrintBtn.disabled = false;
+  for (const p of ppPrinters) {
+    const opt = document.createElement('option');
+    opt.value = p.name;
+    opt.textContent = p.isDefault ? p.displayName + '（默认）' : p.displayName;
+    ppPrinterSel.appendChild(opt);
+  }
+  ppPrinterName = (r && r.defaultName) || ppPrinters[0].name;
+  ppPrinterSel.value = ppPrinterName;
+  ppHintEl.textContent = '预览版面与实际打印一致';
+  updatePrinterHint();
+}
+
+/* 「打印到 PDF / XPS」这类虚拟打印机：它们静默打印会弹文件名框，推荐改用导出 */
+function isVirtualPrinter(name) {
+  return /print to pdf|xps document writer|pdf reader printer|fax/.test((name || '').toLowerCase());
+}
+
+/* 选中虚拟打印机时提醒；否则根据页码设置给出对应提示 */
+function updatePrinterHint() {
+  if (!ppPrinters.length) return; /* 无打印机时的提示已在 loadPrintersForPreview 设过 */
+  if (isVirtualPrinter(ppPrinterName)) {
+    ppHintEl.textContent = '这是虚拟打印机，建议用「导出 PDF」代替';
+    return;
+  }
+  updatePageRangeHint(parsePageRangeInput(ppSettings.pageRanges), ppDoc ? ppDoc.numPages : 0);
+}
+
+async function loadPdfJs() {
+  if (ppLib) return ppLib;
+  const base = new URL('./vendor/pdfjs/', location.href).href;
+  const mod = await import(base + 'pdf.min.mjs');
+  const lib = mod.default || mod;
+  lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+  ppLib = lib;
+  return lib;
+}
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function closePrintPreview() {
+  ppSeq++;
+  ppRenderSeq++;
+  if (ppDoc) {
+    try { ppDoc.destroy(); } catch { /* noop */ }
+    ppDoc = null;
+  }
+  /* 关预览时把按钮状态复位（上次可能因无打印机而被禁用） */
+  ppPrintBtn.disabled = false;
+  ppStageEl.innerHTML = '';
+  previewModal.hidden = true;
+}
+
+function fitPreviewWidth() {
+  if (!ppDoc) return;
+  const body = ppStageEl.parentElement;
+  const w = body ? body.clientWidth : 900;
+  const avail = Math.max(240, w - 64); /* 减去左右内边距 */
+  ppZoom = Math.max(0.2, Math.min(3, avail / ppPageSize.w));
+  renderPreviewPages();
+}
+
+function setPreviewZoom(z) {
+  ppZoom = Math.max(0.2, Math.min(4, z));
+  renderPreviewPages();
+}
+
+async function renderPreviewPages() {
+  if (!ppDoc) return;
+  const seq = ++ppRenderSeq;
+  const doc = ppDoc;
+  ppZoomValEl.textContent = Math.round(ppZoom * 100) + '%';
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ppStageEl.innerHTML = '';
+  for (let n = 1; n <= doc.numPages; n++) {
+    if (seq !== ppRenderSeq) return;
+    const page = await doc.getPage(n);
+    if (seq !== ppRenderSeq) return;
+    const baseVp = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: ppZoom * dpr });
+    const wrap = document.createElement('div');
+    wrap.className = 'pp-page';
+    wrap.dataset.page = String(n);
+    wrap.style.width = Math.floor(baseVp.width * ppZoom) + 'px';
+    wrap.style.height = Math.floor(baseVp.height * ppZoom) + 'px';
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(vp.width));
+    canvas.height = Math.max(1, Math.floor(vp.height));
+    wrap.appendChild(canvas);
+    const num = document.createElement('span');
+    num.className = 'pp-page-num';
+    num.textContent = n + ' / ' + doc.numPages;
+    wrap.appendChild(num);
+    /* 逐页上屏（而不是全部渲染完再一次性插入）：pdf.js 渲染内部依赖 rAF，
+       窗口隐藏时会被节流，一次性插入会让弹窗长时间空白 */
+    ppStageEl.appendChild(wrap);
+    try {
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+    } catch { /* 单页渲染失败不影响其余页 */ }
+  }
+}
+
+/* 把预览 PDF（base64）渲染到弹窗：解析文档、算页尺寸、更新页数/页码 UI、适应宽度。
+   返回 true 表示成功。初次打开预览与改纸张/方向后重生共用。 */
+async function applyPreviewPdf(data, seq) {
+  try {
+    const lib = await loadPdfJs();
+    if (seq !== ppSeq) return false;
+    const doc = await lib.getDocument({ data: b64ToBytes(data) }).promise;
+    if (seq !== ppSeq) { try { doc.destroy(); } catch { /* noop */ } return false; }
+    ppDoc = doc;
+    const first = await doc.getPage(1);
+    const vp = first.getViewport({ scale: 1 });
+    ppPageSize = { w: vp.width, h: vp.height };
+    ppPagesEl.textContent = doc.numPages + ' 页';
+    ppLoadingEl.hidden = true;
+    /* 总页数出来了：页码输入框的 placeholder 换成实际页码范围，
+       同时校验已记住的页码是否越界（例如换了纸张后页数变少） */
+    syncPageRangeUIAfterPreview();
+    fitPreviewWidth();
+    return true;
+  } catch (err) {
+    if (seq === ppSeq) ppLoadingEl.textContent = '预览渲染失败：' + (err && err.message ? err.message : String(err));
+    return false;
+  }
+}
+
+/* 重新生成预览（纸张/方向改了之后调用）：用新参数重新生成 PDF 并重画 */
+async function regeneratePreview() {
+  if (previewModal.hidden) return;
+  const seq = ++ppSeq;
+  ppLoadingEl.hidden = false;
+  ppLoadingEl.textContent = '正在重新生成预览…';
+  ppStageEl.innerHTML = '';
+  ppPagesEl.textContent = '';
+  if (ppDoc) { try { ppDoc.destroy(); } catch { /* noop */ } ppDoc = null; }
+  let data = null;
+  try {
+    const r = await api.printPreview(ppParams(false));
+    if (r && r.ok) data = r.data;
+    else throw new Error((r && r.error) || '生成预览失败');
+  } catch (err) {
+    if (seq === ppSeq) ppLoadingEl.textContent = '预览生成失败：' + (err && err.message ? err.message : String(err));
+    return;
+  }
+  if (seq !== ppSeq) return;
+  await applyPreviewPdf(data, seq);
+}
+
+/* 预览渲染完成后：更新页码输入框的 placeholder，并校验已记住的页码是否越界 */
+function syncPageRangeUIAfterPreview() {
+  const el = ppRangesInput;
+  const total = ppDoc ? ppDoc.numPages : 0;
+  el.placeholder = total > 0 ? '全部（共 ' + total + ' 页，如 1-3,5）' : '全部（如 1-3,5）';
+  const parsed = parsePageRangeInput(ppSettings.pageRanges);
+  if (parsed.ok && parsed.max && total && parsed.max > total) {
+    /* 换纸张/方向后页数变少，旧的页码区间就不再有效：清空并提示 */
+    ppSettings.pageRanges = '';
+    el.value = '';
+    persistPrintSettings();
+    toast('文档只有 ' + total + ' 页，原页码设置已清空');
+  }
+  updatePrinterHint();
+}
+
+/* 页面设置控件回填（从 ppSettings 同步到 UI） */
+function applyPpSettingsToUI() {
+  ppPaperSel.value = ppSettings.paperSize;
+  ppOrientationSel.value = ppSettings.orientation;
+  ppCopiesInput.value = String(ppSettings.copies);
+  ppRangesInput.value = ppSettings.pageRanges || '';
+}
+
+async function openPrintPreview() {
+  if (!state.active || printBusy) return;
+  const seq = ++ppSeq;
+  printBusy = true;
+  previewModal.hidden = false;
+  ppStageEl.innerHTML = '';
+  ppPagesEl.textContent = '';
+  ppLoadingEl.hidden = false;
+  ppLoadingEl.textContent = '正在生成预览…';
+  applyPpSettingsToUI();
+  let data = null;
+  try {
+    await prepareForPrint();
+    await loadPrintersForPreview();
+    const r = await api.printPreview(ppParams(false));
+    if (r && r.ok) data = r.data;
+    else throw new Error((r && r.error) || '生成预览失败');
+  } catch (err) {
+    if (seq === ppSeq) ppLoadingEl.textContent = '预览生成失败：' + (err && err.message ? err.message : String(err));
+    await cleanupAfterPrint();
+    printBusy = false;
+    return;
+  }
+  await cleanupAfterPrint();
+  printBusy = false;
+  if (seq !== ppSeq) return;
+  await applyPreviewPdf(data, seq);
+}
+
+async function printFromPreview() {
+  if (!state.active) return;
+  const deviceName = (!ppPrinterSel.disabled && ppPrinterSel.value) || ppPrinterName || '';
+  if (!deviceName) {
+    toast('请先选择打印机（或使用「导出 PDF」）');
+    return;
+  }
+  closePrintPreview();
+  await printNow({ deviceName, ...ppParams() });
+}
+
+async function exportFromPreview() {
+  closePrintPreview();
+  await exportPdf();
+}
+
+$('#btn-pp-close').addEventListener('click', closePrintPreview);
+$('#pp-cancel').addEventListener('click', closePrintPreview);
+ppPrintBtn.addEventListener('click', printFromPreview);
+$('#pp-export').addEventListener('click', exportFromPreview);
+$('#pp-zoom-out').addEventListener('click', () => setPreviewZoom(ppZoom / 1.25));
+$('#pp-zoom-in').addEventListener('click', () => setPreviewZoom(ppZoom * 1.25));
+$('#pp-zoom-fit').addEventListener('click', fitPreviewWidth);
+  ppPrinterSel.addEventListener('change', (e) => { ppPrinterName = e.target.value || ''; updatePrinterHint(); });
+
+/* 页面设置变更：记住选择并重新生成预览（纸张/方向会改变分页） */
+ppPaperSel.addEventListener('change', (e) => {
+  ppSettings.paperSize = e.target.value;
+  persistPrintSettings();
+  regeneratePreview();
+});
+ppOrientationSel.addEventListener('change', (e) => {
+  ppSettings.orientation = e.target.value;
+  persistPrintSettings();
+  regeneratePreview();
+});
+ppCopiesInput.addEventListener('change', (e) => {
+  const v = Math.min(Math.max(parseInt(e.target.value, 10) || 1, 1), 99);
+  ppSettings.copies = v;
+  e.target.value = String(v);
+  persistPrintSettings();
+});
+
+/* 页码输入：只影响打印/导出，不重新生成预览（预览始终展示全文，
+   方便用户对照着选页码）。格式错或超出总页数当场提示。 */
+function onPageRangesInput(commit) {
+  const parsed = parsePageRangeInput(ppRangesInput.value);
+  if (!parsed.ok) {
+    if (commit) toast(parsed.error || '页码格式不对');
+    return;
+  }
+  const total = ppDoc ? ppDoc.numPages : 0;
+  if (parsed.max && total && parsed.max > total) {
+    if (commit) toast('页码超出范围：本文档共 ' + total + ' 页');
+    return;
+  }
+  ppSettings.pageRanges = parsed.str;
+  persistPrintSettings();
+  updatePageRangeHint(parsed, total);
+}
+
+/* 页码提示：显示“将只打印第 x 页 / 共 y 页” */
+function updatePageRangeHint(parsed, total) {
+  if (!ppPrinters.length) return; /* 无打印机提示优先，已被 loadPrintersForPreview 设过 */
+  if (isVirtualPrinter(ppPrinterName)) {
+    ppHintEl.textContent = '这是虚拟打印机，建议用「导出 PDF」代替';
+    return;
+  }
+  if (parsed && parsed.ok && parsed.count > 0) {
+    ppHintEl.textContent = '只打印第 ' + parsed.str + ' 页' + (total ? '（共 ' + total + ' 页）' : '');
+    return;
+  }
+  ppHintEl.textContent = '预览版面与实际打印一致';
+}
+
+ppRangesInput.addEventListener('input', () => onPageRangesInput(false));
+ppRangesInput.addEventListener('change', () => onPageRangesInput(true));
+previewModal.addEventListener('click', (e) => {
+  if (e.target === previewModal || e.target.classList.contains('modal-backdrop')) closePrintPreview();
+});
+window.addEventListener('resize', () => {
+  if (!previewModal.hidden && ppDoc) fitPreviewWidth();
+});
 
 async function setupTreeAround(filePath) {
   if (!isMarkdown(filePath)) return;
@@ -2779,7 +3448,7 @@ function renderOutline() {
 }
 
 function jumpToHeading(h) {
-  const sc = state.editing ? docEl : docContainerEl;
+  const sc = scrollEl();
   const top = h.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - 16;
   sc.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
 
@@ -2797,7 +3466,7 @@ function jumpToHeading(h) {
 
 function updateOutlineActive() {
   if (state.view !== 'outline' || !outlineEntries.length) return;
-  const sc = state.editing ? docEl : docContainerEl;
+  const sc = scrollEl();
   const threshold = sc.getBoundingClientRect().top + 64;
   let idx = 0;
   for (let i = 0; i < outlineEntries.length; i++) {
@@ -2809,7 +3478,7 @@ function updateOutlineActive() {
 
 function scheduleOutlineActive() {
   if (outlineRaf) return;
-  outlineRaf = requestAnimationFrame(() => {
+  outlineRaf = nextFrame(() => {
     outlineRaf = 0;
     updateOutlineActive();
   });
@@ -2931,7 +3600,11 @@ const defaultCfg = {
   sortDir: 'asc',
   view: 'tree',
   sidebarHidden: false,
-  sidebarW: 280
+  sidebarW: 280,
+  printPaper: 'A4',
+  printLandscape: false,
+  printCopies: 1,
+  printPageRanges: ''
 };
 
 function loadCfg() {
@@ -2940,6 +3613,27 @@ function loadCfg() {
 }
 
 let cfg = loadCfg();
+
+/* 把持久化的页面设置读到 ppSettings（开机时用） */
+function initPrintSettingsFromCfg() {
+  const papers = ['A3', 'A4', 'A5', 'Letter', 'Legal'];
+  ppSettings.paperSize = papers.includes(cfg.printPaper) ? cfg.printPaper : 'A4';
+  ppSettings.orientation = cfg.printLandscape ? 'landscape' : 'portrait';
+  const c = parseInt(cfg.printCopies, 10);
+  ppSettings.copies = (c >= 1 && c <= 99) ? c : 1;
+  /* 页码区间：存的串再规范化一次，脏数据直接丢弃 */
+  const pr = parsePageRangeInput(cfg.printPageRanges);
+  ppSettings.pageRanges = (pr.ok && pr.str) ? pr.str : '';
+}
+
+/* 把 ppSettings 写回 cfg 并落盘 */
+function persistPrintSettings() {
+  cfg.printPaper = ppSettings.paperSize;
+  cfg.printLandscape = ppSettings.orientation === 'landscape';
+  cfg.printCopies = ppSettings.copies;
+  cfg.printPageRanges = ppSettings.pageRanges || '';
+  saveCfg();
+}
 
 function saveCfg() { localStorage.setItem('mdv-cfg', JSON.stringify(cfg)); }
 
@@ -2966,7 +3660,6 @@ function applyCustomCss(content) {
   el.textContent = content || '';
 }
 
-const initCustomCss = applyCustomCss;
 const cssFileInput = $('#set-cssfile');
 const cssFileNameEl = $('#cssfile-name');
 
@@ -2975,6 +3668,8 @@ $('#btn-open').addEventListener('click', chooseDoc);
 $('#btn-dir').addEventListener('click', chooseDir);
 btnEdit.addEventListener('click', toggleEdit);
 btnSave.addEventListener('click', saveDoc);
+btnPrint.addEventListener('click', printDocument);
+btnPdf.addEventListener('click', exportPdf);
 editorEl.addEventListener('input', onEditorInput);
 $('#btn-collapse').addEventListener('click', () => {
   treeEl.querySelectorAll('li.open').forEach(li => li.classList.remove('open'));
@@ -3007,7 +3702,7 @@ cssFileInput.addEventListener('change', async () => {
   const r = await api.readFile(p);
   if (r.ok) {
     cfg.customCss = p; saveCfg();
-    initCustomCss(r.content);
+    applyCustomCss(r.content);
     cssFileNameEl.textContent = f.name;
   }
 });
@@ -3043,6 +3738,7 @@ document.addEventListener('click', (e) => {
 
 /* ---------- 初始化 ---------- */
 applyCfg();
+initPrintSettingsFromCfg();
 state.view = SIDEBAR_VIEWS[cfg.view] ? cfg.view : 'tree';
 document.body.classList.toggle('tree-hidden', !!cfg.sidebarHidden);
 sidebarEl.inert = !!cfg.sidebarHidden;
@@ -3050,6 +3746,6 @@ btnSidebarExpand.hidden = !cfg.sidebarHidden;
 showSidebarView(state.view);
 api.getVersion().then(v => { if (v) $('#about-version').textContent = v; });
 if (cfg.customCss) {
-  api.readFile(cfg.customCss).then(r => { if (r.ok) initCustomCss(r.content); cssFileNameEl.textContent = cfg.customCss; });
+  api.readFile(cfg.customCss).then(r => { if (r.ok) applyCustomCss(r.content); cssFileNameEl.textContent = cfg.customCss; });
 }
 showEmpty();

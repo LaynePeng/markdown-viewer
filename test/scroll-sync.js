@@ -22,6 +22,17 @@ function ok(cond, label, extra) {
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+/* 隐藏窗口下 rAF 会被 Chromium 节流到 ~1 秒一次，固定 sleep 等不到联动完成。
+   改成轮询等条件成立（带超时），不再依赖固定的时间猜测。 */
+async function waitUntil(run, cond, timeoutMs = 4000) {
+  const start = Date.now();
+  for (;;) {
+    if (await run(`(() => { try { return !!(${cond}); } catch { return false; } })()`)) return true;
+    if (Date.now() - start > timeoutMs) return false;
+    await sleep(50);
+  }
+}
+
 /* 长文档：40 个章节块，每块 12 行，总约 485 行，两侧都必然出滚动条 */
 function buildDoc() {
   const lines = ['# 滚动联动测试文档', '', '开篇引言段落。', ''];
@@ -112,7 +123,8 @@ app.whenReady().then(async () => {
   /* ---------- 4. 双向滚动联动 ---------- */
   await run(`addTab('/fake/root/scroll.md', ${JSON.stringify(md)})`);
   await run(`(() => { enterEdit(); switchEditorMode('source'); return 1; })()`);
-  await sleep(120);
+  /* 等联动锚点表与编辑器行高表建完（源码模式建表靠 rAF，隐藏窗口会被节流） */
+  await waitUntil(run, 'syncLineTops && syncLineTops.length > 0 && syncAnchors.length > 0');
   let r4a = await run(`(() => ({
     canSync: canSyncScroll(),
     mode: (getActiveTab() || {}).editMode,
@@ -126,7 +138,7 @@ app.whenReady().then(async () => {
 
   /* 编辑器 → 预览：滚到中部 */
   await run(`editorEl.scrollTop = Math.floor(editorEl.scrollHeight * 0.5)`);
-  await sleep(250);
+  await waitUntil(run, 'docEl.scrollTop > 100');
   let r4b = await run(`(() => ({
     eScroll: editorEl.scrollTop,
     dScroll: docEl.scrollTop,
@@ -138,7 +150,7 @@ app.whenReady().then(async () => {
 
   /* 编辑器 → 预览：滚到底部 */
   await run(`editorEl.scrollTop = editorEl.scrollHeight`);
-  await sleep(250);
+  await waitUntil(run, 'previewPixelToLine(docEl.scrollTop + syncPreviewPadTop) >= 1 && Math.abs(editorPixelToLine(editorEl.scrollTop + syncEditorPadTop) - previewPixelToLine(docEl.scrollTop + syncPreviewPadTop)) <= 10');
   let r4c = await run(`(() => ({
     eLine: editorPixelToLine(editorEl.scrollTop + syncEditorPadTop),
     dLine: previewPixelToLine(docEl.scrollTop + syncPreviewPadTop)
@@ -147,7 +159,8 @@ app.whenReady().then(async () => {
 
   /* 预览 → 编辑器：滚回上部 */
   await run(`docEl.scrollTop = Math.floor(docEl.scrollHeight * 0.2)`);
-  await sleep(250);
+  await waitUntil(run, 'editorEl.scrollTop > 0 && editorEl.scrollTop < editorEl.scrollHeight * 0.5');
+  await sleep(150); /* 让残余的联动回合跑完，避免下一步取到中间态 */
   let r4d = await run(`(() => ({
     eLine: editorPixelToLine(editorEl.scrollTop + syncEditorPadTop),
     dLine: previewPixelToLine(docEl.scrollTop + syncPreviewPadTop)
@@ -155,8 +168,9 @@ app.whenReady().then(async () => {
   ok(Math.abs(r4d.eLine - r4d.dLine) <= 10, 'sync: 预览→编辑器上部对齐（≤10 行）', r4d);
 
   /* ---------- 5. 无回环抖动 ---------- */
+  await sleep(600); /* 先给联动留出完整的稳定窗口 */
   const s1 = await run(`[editorEl.scrollTop, docEl.scrollTop]`);
-  await sleep(500);
+  await sleep(600);
   const s2 = await run(`[editorEl.scrollTop, docEl.scrollTop]`);
   ok(Math.abs(s1[0] - s2[0]) < 1 && Math.abs(s1[1] - s2[1]) < 1, 'sync: 停止滚动后两侧位置稳定（无回环）', { s1, s2 });
 
@@ -173,7 +187,9 @@ app.whenReady().then(async () => {
     editorEl.dispatchEvent(new Event('input', { bubbles: true }));
     return 1;
   })()`);
-  await sleep(700); /* 等待 200ms 防抖重渲染 + rAF 锚点重建 + 联动 */
+  /* 等防抖重渲染 + 锚点重建 + 联动全部跑完，而不是死等固定时长 */
+  await waitUntil(run, '!!Array.from(docEl.querySelectorAll(\'h2\')).find(h => h.textContent === \'插入章节\')');
+  await sleep(600);
   let r6 = await run(`(() => ({
     eLine: editorPixelToLine(editorEl.scrollTop + syncEditorPadTop),
     dLine: previewPixelToLine(docEl.scrollTop + syncPreviewPadTop),

@@ -23,6 +23,17 @@ function ok(cond, label, extra) {
   else { failures++; console.log('FAIL ' + label + (extra !== undefined ? ' | ' + JSON.stringify(extra) : '')); }
 }
 
+/* 隐藏窗口下 rAF 被节流（pdf.js 渲染也依赖它），固定 sleep 不可靠。
+   改成轮询等条件成立，带超时。 */
+async function waitFor(run, cond, timeoutMs = 8000) {
+  const start = Date.now();
+  for (;;) {
+    if (await run(`(() => { try { return !!(${cond}); } catch { return false; } })()`)) return true;
+    if (Date.now() - start > timeoutMs) return false;
+    await new Promise(r => setTimeout(r, 80));
+  }
+}
+
 app.whenReady().then(async () => {
   const win = new BrowserWindow({
     show: false,
@@ -40,6 +51,25 @@ app.whenReady().then(async () => {
 
   const run = (code) => win.webContents.executeJavaScript(code, true);
 
+  /* ---------- 0. 按 GitHub 标准渲染（breaks: false） ---------- */
+  await run(`renderMarkdown('甲\\n乙\\n丙')`);
+  let r0 = await run(`(() => {
+    const p = docEl.querySelector('p');
+    return { br: docEl.querySelectorAll('br').length, html: p ? p.innerHTML : '', text: p ? p.textContent : '' };
+  })()`);
+  ok(r0.br === 0, '渲染: 段落内单个换行不转 <br>（GitHub 标准）', r0);
+  ok(r0.html.includes('\n'), '渲染: 换行保留为文本里的 \\n', r0);
+
+  // 空行分段照常（不受 breaks 影响）
+  await run(`renderMarkdown('段一\\n\\n段二')`);
+  let r0b = await run(`Array.from(docEl.querySelectorAll('p')).map(p => p.textContent)`);
+  ok(r0b.length === 2 && r0b[0] === '段一' && r0b[1] === '段二', '渲染: 空行分段正常', r0b);
+
+  // 行尾两个空格仍然强制换行（Markdown 标准语法）
+  await run(`renderMarkdown('甲  \\n乙')`);
+  let r0c = await run(`({ br: docEl.querySelectorAll('br').length, text: docEl.querySelector('p') ? docEl.querySelector('p').textContent : '' })`);
+  ok(r0c.br === 1, '渲染: 行尾两个空格仍强制换行', r0c);
+
   /* ---------- 1. Mermaid 错误隔离 ---------- */
   const md = [
     '# Title', '',
@@ -49,7 +79,11 @@ app.whenReady().then(async () => {
   ].join('\n');
 
   await run('renderMarkdown(' + JSON.stringify(md) + ')');
-  await new Promise(r => setTimeout(r, 600));
+  /* 等 mermaid 懒加载完 + 3 个图渲染完（含 1 个失败） */
+  await waitFor(run, `(() => {
+    const it = state.mermaidItems;
+    return it.length === 3 && !!it[0].wrap.querySelector('svg') && !!it[2].wrap.querySelector('svg') && !!it[1].wrap.querySelector('.mermaid-error-box');
+  })()`);
 
   let r1 = await run(`(() => {
     const items = state.mermaidItems;
@@ -545,6 +579,408 @@ app.whenReady().then(async () => {
   }))()`);
   ok(r8e.hidden === false && r8e.title.includes('Mermaid') && r8e.svg, 'mermaid: 放大弹窗不受图片功能影响', r8e);
   await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
+  /* ---------- 9. 打印 / 导出 PDF ---------- */
+  // 9a. 未打开文档时按钮禁用
+  await run(`while (document.querySelector('#tabs .tab-close')) document.querySelector('#tabs .tab-close').click();`);
+  await new Promise(r => setTimeout(r, 100));
+  let r9a = await run(`({ print: document.querySelector('#btn-print').disabled, pdf: document.querySelector('#btn-pdf').disabled })`);
+  ok(r9a.print === true && r9a.pdf === true, 'print: 无文档时打印 / PDF 按钮禁用', r9a);
+
+  const printMd = [
+    '# 打印标题', '',
+    '正文段落。', '',
+    '```mermaid', 'graph TD', 'A-->B', '```', '',
+    '```js', 'const longLine = 1;', '', '```', '',
+    '![图](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMCIgaGVpZ2h0PSIyMCI+PHJlY3Qgd2lkdGg9IjIwIiBoZWlnaHQ9IjIwIiBmaWxsPSJyZWQiLz48L3N2Zz4=)', ''
+  ].join('\n');
+  await run(`addTab('/fake/root/print.md', ${JSON.stringify(printMd)})`);
+  await new Promise(r => setTimeout(r, 900));
+
+  let r9b = await run(`({ print: document.querySelector('#btn-print').disabled, pdf: document.querySelector('#btn-pdf').disabled })`);
+  ok(r9b.print === false && r9b.pdf === false, 'print: 打开文档后按钮可用', r9b);
+
+  // 9b. 点「打印」→ 弹内置预览（不直接调系统打印），预览里点「打印」才调 IPC
+  await run(`document.querySelector('#btn-print').click()`);
+  await new Promise(r => setTimeout(r, 2500));
+  let r9c = await run(`(() => ({
+    modalHidden: document.querySelector('#print-preview-modal').hidden,
+    loadingHidden: document.querySelector('#pp-loading').hidden,
+    pages: document.querySelector('#pp-pages').textContent,
+    canvases: document.querySelectorAll('#pp-stage canvas').length,
+    previewCalls: window.mdv.__getCalls().filter(c => c[0] === 'printPreview').length,
+    printPageCalls: window.mdv.__getCalls().filter(c => c[0] === 'printPage').length
+  }))()`);
+  ok(r9c.modalHidden === false, 'print: 点「打印」弹出内置打印预览', r9c);
+  ok(r9c.previewCalls === 1 && r9c.printPageCalls === 0, 'print: 预览阶段先调 printPreview，不直接调系统打印', r9c);
+  ok(r9c.loadingHidden === true && r9c.canvases >= 1, 'preview: PDF 已用 pdf.js 渲染成 canvas', r9c);
+  ok(/\d+ 页/.test(r9c.pages), 'preview: 显示页数', r9c);
+
+  // 预览请求带了页面参数（默认 A4 / 纵向 / 1 份）
+  let r9pv = await run(`window.mdv.__getCalls().filter(c => c[0] === 'printPreview').pop()`);
+  ok(r9pv && r9pv[1] && r9pv[1].paperSize === 'A4' && r9pv[1].orientation === 'portrait' && r9pv[1].copies === 1,
+    'print: printPreview 带上默认页面参数（A4 / 纵向 / 1 份）', r9pv && r9pv[1]);
+
+  // 页面设置控件：纸张 / 方向 / 份数都在弹窗里，且当前值与设置同步
+  let r9ui = await run(`(() => {
+    const ps = document.querySelector('#pp-paper-size');
+    const or = document.querySelector('#pp-orientation');
+    const cp = document.querySelector('#pp-copies');
+    return {
+      papers: ps ? Array.from(ps.options).map(o => o.value) : null,
+      paperVal: ps && ps.value,
+      orientations: or ? Array.from(or.options).map(o => o.value) : null,
+      orientationVal: or && or.value,
+      copiesVal: cp && cp.value,
+      copiesMax: cp && cp.max
+    };
+  })()`);
+  ok(r9ui.papers && r9ui.papers.includes('A4') && r9ui.papers.includes('A5') && r9ui.papers.includes('Letter'), 'preview: 可选纸张尺寸', r9ui);
+  ok(r9ui.paperVal === 'A4' && r9ui.orientationVal === 'portrait' && r9ui.copiesVal === '1', 'preview: 页面设置控件默认值', r9ui);
+  ok(r9ui.orientations && r9ui.orientations.includes('landscape'), 'preview: 可选横向', r9ui);
+
+  // 回归：printPreview 参数必须真的转发到主进程（preload 吞参数就失效了）
+  ok(r9pv && r9pv[1] !== undefined, 'print: preload 必须把页面参数转发给主进程', r9pv && r9pv.length);
+
+  // 改纸张 → 重新生成预览且带上新参数
+  await run(`(() => {
+    const ps = document.querySelector('#pp-paper-size');
+    ps.value = 'A5';
+    ps.dispatchEvent(new Event('change', { bubbles: true }));
+    return 1;
+  })()`);
+  await new Promise(r => setTimeout(r, 2200));
+  let r9ps = await run(`(() => {
+    const calls = window.mdv.__getCalls().filter(c => c[0] === 'printPreview');
+    return {
+      lastParams: calls[calls.length - 1][1],
+      canvases: document.querySelectorAll('#pp-stage canvas').length,
+      loadingHidden: document.querySelector('#pp-loading').hidden
+    };
+  })()`);
+  ok(r9ps.lastParams && r9ps.lastParams.paperSize === 'A5', 'preview: 改纸张后重新生成预览并带上新纸张', r9ps);
+  ok(r9ps.canvases >= 1 && r9ps.loadingHidden === true, 'preview: 改纸张后预览重新渲染完成', r9ps);
+
+  // 改方向 → 重新预览
+  await run(`(() => {
+    const or = document.querySelector('#pp-orientation');
+    or.value = 'landscape';
+    or.dispatchEvent(new Event('change', { bubbles: true }));
+    return 1;
+  })()`);
+  await new Promise(r => setTimeout(r, 2200));
+  let r9or = await run(`window.mdv.__getCalls().filter(c => c[0] === 'printPreview').pop()`);
+  ok(r9or && r9or[1] && r9or[1].orientation === 'landscape' && r9or[1].paperSize === 'A5', 'preview: 改方向后重新预览并保留纸张', r9or && r9or[1]);
+
+  // 改份数：不重新生成预览（份数不影响分页），但打印时带上
+  const previewCallsBeforeCopies = await run(`window.mdv.__getCalls().filter(c => c[0] === 'printPreview').length`);
+  await run(`(() => {
+    const cp = document.querySelector('#pp-copies');
+    cp.value = '3';
+    cp.dispatchEvent(new Event('change', { bubbles: true }));
+    return 1;
+  })()`);
+  await new Promise(r => setTimeout(r, 400));
+  let r9cp = await run(`({
+    previewCalls: window.mdv.__getCalls().filter(c => c[0] === 'printPreview').length,
+    copies: ppSettings.copies,
+    inputVal: document.querySelector('#pp-copies').value
+  })`);
+  ok(r9cp.previewCalls === previewCallsBeforeCopies, 'preview: 改份数不重新生成预览（份数不影响版面）', r9cp);
+  ok(r9cp.copies === 3 && r9cp.inputVal === '3', 'preview: 份数已记录', r9cp);
+
+  // 份数越界钳制
+  await run(`(() => {
+    const cp = document.querySelector('#pp-copies');
+    cp.value = '999';
+    cp.dispatchEvent(new Event('change', { bubbles: true }));
+    return 1;
+  })()`);
+  let r9cp2 = await run(`({ copies: ppSettings.copies, inputVal: document.querySelector('#pp-copies').value })`);
+  ok(r9cp2.copies === 99 && r9cp2.inputVal === '99', 'preview: 份数超上限被钳制到 99', r9cp2);
+  await run(`(() => {
+    const cp = document.querySelector('#pp-copies');
+    cp.value = '1';
+    cp.dispatchEvent(new Event('change', { bubbles: true }));
+    return 1;
+  })()`);
+
+  // 预览里点「打印」→ 才调打印 IPC（带选定打印机，静默送印），并关预览
+  await run(`document.querySelector('#pp-print').click()`);
+  await new Promise(r => setTimeout(r, 900));
+  let r9c2 = await run(`({
+    modalHidden: document.querySelector('#print-preview-modal').hidden,
+    canvases: document.querySelectorAll('#pp-stage canvas').length,
+    printPageCalls: window.mdv.__getCalls().filter(c => c[0] === 'printPage')
+  })`);
+  ok(r9c2.modalHidden === true && r9c2.canvases === 0, 'preview: 确认打印后关闭预览并清理 canvas', r9c2);
+  ok(r9c2.printPageCalls.length === 1, 'print: 预览确认后调打印 IPC', r9c2);
+  ok(r9c2.printPageCalls[0][1] && r9c2.printPageCalls[0][1].deviceName === 'Fake Printer A', 'print: 默认选中默认打印机并传给打印 IPC（静默打印，不弹系统对话框）', r9c2.printPageCalls[0][1]);
+  // 打印时也带上当前页面设置（A5 / 横向，由前面的设置步骤留下）
+  const sentOpts = r9c2.printPageCalls[0][1] || {};
+  ok(sentOpts.paperSize === 'A5' && sentOpts.orientation === 'landscape' && sentOpts.copies === 1,
+    'print: 打印 IPC 带上页面设置（纸张 / 方向 / 份数）', sentOpts);
+
+  // 预览取消：不调打印
+  await run(`document.querySelector('#btn-print').click()`);
+  await new Promise(r => setTimeout(r, 2000));
+  await run(`document.querySelector('#pp-cancel').click()`);
+  let r9c3 = await run(`({
+    modalHidden: document.querySelector('#print-preview-modal').hidden,
+    printPageCalls: window.mdv.__getCalls().filter(c => c[0] === 'printPage').length
+  })`);
+  ok(r9c3.modalHidden === true && r9c3.printPageCalls === 1, 'preview: 取消预览不会触发打印', r9c3);
+
+  // 打印机选择器：列出系统打印机、默认选中项、切换后传给打印 IPC
+  await run(`document.querySelector('#btn-print').click()`);
+  await new Promise(r => setTimeout(r, 2000));
+  let r9p = await run(`(() => {
+    const sel = document.querySelector('#pp-printer-select');
+    return {
+      options: Array.from(sel.options).map(o => o.value),
+      labels: Array.from(sel.options).map(o => o.textContent),
+      value: sel.value,
+      disabled: sel.disabled,
+      printDisabled: document.querySelector('#pp-print').disabled
+    };
+  })()`);
+  ok(r9p.options.length === 2 && r9p.options[0] === 'Fake Printer A' && r9p.options[1] === 'Fake Printer B', 'preview: 列出系统打印机', r9p);
+  ok(r9p.value === 'Fake Printer A', 'preview: 默认选中默认打印机', r9p);
+  ok(r9p.labels[0].includes('默认'), 'preview: 默认打印机带标记', r9p);
+  ok(r9p.disabled === false && r9p.printDisabled === false, 'preview: 有打印机时打印按钮可用', r9p);
+  // 切到第二台打印机再打印
+  await run(`(() => {
+    const sel = document.querySelector('#pp-printer-select');
+    sel.value = 'Fake Printer B';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return 1;
+  })()`);
+  await run(`document.querySelector('#pp-print').click()`);
+  await new Promise(r => setTimeout(r, 900));
+  let r9p2 = await run(`window.mdv.__getCalls().filter(c => c[0] === 'printPage').pop()`);
+  ok(!!r9p2 && r9p2[1] && r9p2[1].deviceName === 'Fake Printer B', 'preview: 切换打印机后按所选打印机打印', r9p2);
+
+  // 预览里导出 PDF
+  await run(`document.querySelector('#btn-print').click()`);
+  await new Promise(r => setTimeout(r, 2000));
+  await run(`document.querySelector('#pp-export').click()`);
+  await new Promise(r => setTimeout(r, 600));
+  let r9c4 = await run(`({
+    modalHidden: document.querySelector('#print-preview-modal').hidden,
+    exportCalls: window.mdv.__getCalls().filter(c => c[0] === 'exportPdf').length
+  })`);
+  ok(r9c4.modalHidden === true && r9c4.exportCalls === 1, 'preview: 预览里可直接导出 PDF', r9c4);
+
+  /* ---------- 页码选择 ---------- */
+  // 预览用 10 页 PDF，方便测越界
+  await run(`window.mdv.__setPreviewPages(10)`);
+  await run(`document.querySelector('#btn-print').click()`);
+  /* 等预览把 10 页都画完（隐藏窗口 rAF 被节流，固定 sleep 不够） */
+  await waitFor(run, `document.querySelector('#pp-loading').hidden && document.querySelectorAll('#pp-stage canvas').length === 10`);
+
+  let r9pr0 = await run(`(() => ({
+    has: !!document.querySelector('#pp-page-ranges'),
+    value: document.querySelector('#pp-page-ranges') && document.querySelector('#pp-page-ranges').value,
+    placeholder: document.querySelector('#pp-page-ranges') && document.querySelector('#pp-page-ranges').placeholder,
+    pages: document.querySelector('#pp-pages').textContent,
+    canvases: document.querySelectorAll('#pp-stage canvas').length
+  }))()`);
+  ok(r9pr0.has === true, '页码: 预览弹窗有页码输入框', r9pr0);
+  ok(r9pr0.value === '', '页码: 默认留空（打印全部）', r9pr0);
+  ok(r9pr0.pages === '10 页', '页码: 多页预览页数正确（10 页）', r9pr0);
+  ok(/10/.test(r9pr0.placeholder), '页码: placeholder 提示总页数', r9pr0);
+
+  // 预览请求不应带 pageRanges（预览始终展示全文，用户才对照得了）
+  let r9pr1 = await run(`window.mdv.__getCalls().filter(c => c[0] === 'printPreview').pop()`);
+  ok(r9pr1 && r9pr1[1] && r9pr1[1].pageRanges === undefined, '页码: 预览参数不带 pageRanges（始终展示全文）', r9pr1 && r9pr1[1]);
+
+  // 填页码 → 规范化后入状态，提示条显示范围；不重新生成预览
+  const previewCallsBeforeRange = await run(`window.mdv.__getCalls().filter(c => c[0] === 'printPreview').length`);
+  await run(`(() => {
+    const el = document.querySelector('#pp-page-ranges');
+    el.value = '1-3, 5';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return 1;
+  })()`);
+  await new Promise(r => setTimeout(r, 300));
+  let r9pr2 = await run(`({
+    pageRanges: ppSettings.pageRanges,
+    hint: document.querySelector('#pp-hint').textContent,
+    previewCalls: window.mdv.__getCalls().filter(c => c[0] === 'printPreview').length
+  })`);
+  ok(r9pr2.pageRanges === '1-3,5', '页码: 输入被规范化（1-3, 5 → 1-3,5）', r9pr2);
+  ok(/第 1-3,5 页/.test(r9pr2.hint), '页码: 提示条显示所选页码', r9pr2);
+  ok(r9pr2.previewCalls === previewCallsBeforeRange, '页码: 改页码不重新生成预览', r9pr2);
+
+  // 合并 / 去重 / 各种分隔符
+  let r9pr3 = await run(`(() => {
+    const el = document.querySelector('#pp-page-ranges');
+    const cases = ['1-3,2-4', '2', '1、3，5', '5-3', 'abc', '0', '99'];
+    const out = [];
+    for (const c of cases) {
+      el.value = c;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      out.push({ input: c, parsed: parsePageRangeInput(c) });
+    }
+    el.value = '1-3, 5';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return out;
+  })()`);
+  const prOf = (s) => r9pr3.find(x => x.input === s).parsed;
+  ok(prOf('1-3,2-4').str === '1-4', '页码: 重叠区间合并', prOf('1-3,2-4'));
+  ok(prOf('2').str === '2' && prOf('2').count === 1, '页码: 单页', prOf('2'));
+  ok(prOf('1、3，5').str === '1,3,5', '页码: 中文分隔符可识别', prOf('1、3，5'));
+  ok(prOf('5-3').ok === false, '页码: 范围写反被判错', prOf('5-3'));
+  ok(prOf('abc').ok === false, '页码: 非法字符被判错', prOf('abc'));
+  ok(prOf('0').ok === false, '页码: 0 页被判错', prOf('0'));
+  ok(prOf('99').ok === true && prOf('99').max === 99, '页码: 99 解析正常（越界在 change 时校验）', prOf('99'));
+
+  // 超出总页数：change 时提示且不采纳
+  await run(`(() => {
+    const el = document.querySelector('#pp-page-ranges');
+    el.value = '99';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return 1;
+  })()`);
+  let r9pr4 = await run(`({
+    pageRanges: ppSettings.pageRanges,
+    toast: (document.querySelector('#mdv-toast') || {}).textContent || ''
+  })`);
+  ok(r9pr4.pageRanges === '1-3,5', '页码: 越界页码不被采纳（保留上次有效值）', r9pr4);
+  ok(/超出范围/.test(r9pr4.toast), '页码: 越界时提示总页数', r9pr4);
+
+  // 打印时带上页码
+  await run(`document.querySelector('#pp-print').click()`);
+  await new Promise(r => setTimeout(r, 900));
+  let r9pr5 = await run(`window.mdv.__getCalls().filter(c => c[0] === 'printPage').pop()`);
+  ok(r9pr5 && r9pr5[1] && r9pr5[1].pageRanges === '1-3,5', '页码: 打印 IPC 带上所选页码', r9pr5 && r9pr5[1]);
+
+  // 导出也带页码
+  await run(`document.querySelector('#btn-print').click()`);
+  await waitFor(run, `document.querySelector('#pp-loading').hidden && document.querySelectorAll('#pp-stage canvas').length > 0`);
+  await run(`document.querySelector('#pp-export').click()`);
+  await new Promise(r => setTimeout(r, 600));
+  let r9pr6 = await run(`window.mdv.__getCalls().filter(c => c[0] === 'exportPdf').pop()`);
+  ok(r9pr6 && r9pr6[1] && r9pr6[1].pageRanges === '1-3,5', '页码: 导出 PDF 也带上所选页码', r9pr6 && r9pr6[1]);
+
+  // 换纸张后页数变少 → 旧页码越界自动清空
+  await run(`window.mdv.__setPreviewPages(3)`);
+  await run(`document.querySelector('#btn-print').click()`);
+  await waitFor(run, `document.querySelector('#pp-loading').hidden && document.querySelectorAll('#pp-stage canvas').length === 3`);
+  let r9pr7 = await run(`({
+    pageRanges: ppSettings.pageRanges,
+    inputVal: document.querySelector('#pp-page-ranges').value,
+    pages: document.querySelector('#pp-pages').textContent
+  })`);
+  ok(r9pr7.pages === '3 页', '页码: 页数变少后预览更新', r9pr7);
+  ok(r9pr7.pageRanges === '' && r9pr7.inputVal === '', '页码: 页数变少后越界页码自动清空', r9pr7);
+  await run(`document.querySelector('#pp-cancel').click()`);
+  await run(`window.mdv.__setPreviewPages(1)`);
+
+  // 无打印机时：打印按钮禁用，并提示改用导出
+  await run(`window.mdv.__setPrinterMode('none')`);
+  await run(`document.querySelector('#btn-print').click()`);
+  await new Promise(r => setTimeout(r, 2000));
+  let r9np = await run(`({
+    printDisabled: document.querySelector('#pp-print').disabled,
+    selDisabled: document.querySelector('#pp-printer-select').disabled,
+    hint: document.querySelector('#pp-hint').textContent
+  })`);
+  ok(r9np.printDisabled === true && r9np.selDisabled === true, 'preview: 未检测到打印机时禁用打印按钮', r9np);
+  ok(/导出 PDF/.test(r9np.hint), 'preview: 未检测到打印机时提示改用导出 PDF', r9np);
+  await run(`document.querySelector('#pp-cancel').click()`);
+  await run(`window.mdv.__setPrinterMode('normal')`);
+  // 预览缩放
+  await run(`document.querySelector('#btn-print').click()`);
+  await new Promise(r => setTimeout(r, 2000));
+  let r9z = await run(`(async () => {
+    const before = ppZoom;
+    document.querySelector('#pp-zoom-in').click();
+    await new Promise(r => setTimeout(r, 300));
+    const zoomed = ppZoom;
+    $('#pp-zoom-out').click();
+    await new Promise(r => setTimeout(r, 300));
+    const back = ppZoom;
+    const fit = ppZoom;
+    $('#pp-zoom-fit').click();
+    await new Promise(r => setTimeout(r, 300));
+    return { before, zoomed, back, fitAfter: ppZoom, val: document.querySelector('#pp-zoom-val').textContent };
+  })()`);
+  ok(r9z.zoomed > r9z.before && r9z.back < r9z.zoomed, 'preview: 缩放按钮生效', r9z);
+  ok(/^\d+%$/.test(r9z.val), 'preview: 缩放比例显示', r9z);
+  await run(`document.querySelector('#pp-cancel').click()`);
+
+  await run(`document.querySelector('#btn-pdf').click()`);
+  await new Promise(r => setTimeout(r, 900));
+  let r9d = await run(`window.mdv.__getCalls().filter(c => c[0] === 'exportPdf').pop()`);
+  ok(!!r9d && r9d[1] && r9d[1].filename === 'print.pdf', 'pdf: 导出默认文件名取当前文档名', r9d);
+  let r9d2 = await run(`(document.querySelector('#mdv-toast') || {}).textContent || ''`);
+  ok(/已导出 PDF/.test(r9d2), 'pdf: 导出成功后提示路径', r9d2);
+
+  // 9c. 快捷键兜底（无原生菜单拦截时）—— 打印快捷键同样走预览
+  await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  await new Promise(r => setTimeout(r, 2200));
+  let r9e = await run(`({
+    modalHidden: document.querySelector('#print-preview-modal').hidden,
+    previewCalls: window.mdv.__getCalls().filter(c => c[0] === 'printPreview').length
+  })`);
+  ok(r9e.modalHidden === false && r9e.previewCalls >= 4, 'print: Ctrl+P 弹内置预览', r9e);
+  await run(`document.querySelector('#pp-cancel').click()`);
+  await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))`);
+  await new Promise(r => setTimeout(r, 900));
+  let r9f = await run(`window.mdv.__getCalls().filter(c => c[0] === 'exportPdf').length`);
+  ok(r9f >= 2, 'pdf: Ctrl+Shift+P 导出 PDF', r9f);
+
+  // 9d. 深色主题：打印前临时强制浅色图表，结束后恢复
+  await run(`cfg.theme = 'dark'; applyCfg();`);
+  let r9g = await run(`(async () => {
+    const before = mermaidTheme();
+    await prepareForPrint();
+    const during = { theme: mermaidTheme(), flag: document.body.dataset.printLight, svg: !!document.querySelector('.mermaid-wrap svg') };
+    await cleanupAfterPrint();
+    return { before, during, after: mermaidTheme(), flagAfter: document.body.dataset.printLight || null };
+  })()`);
+  ok(r9g.before === 'dark' && r9g.during.theme === 'default' && r9g.during.flag === '1' && r9g.during.svg === true, 'print: 深色主题打印前临时切换浅色并重渲图表', r9g);
+  ok(r9g.after === 'dark' && r9g.flagAfter === null, 'print: 打印结束后恢复深色主题', r9g);
+  await run(`cfg.theme = 'light'; applyCfg();`);
+
+  // 9f. 图片懒加载 → 打印前强制 eager 加载
+  let r9h = await run(`(async () => {
+    docEl.querySelectorAll('img').forEach(i => { i.loading = 'lazy'; });
+    await ensureImagesLoaded();
+    return Array.from(docEl.querySelectorAll('img')).map(i => ({ loading: i.getAttribute('loading'), ok: i.complete && i.naturalWidth > 0 }));
+  })()`);
+  ok(r9h.length === 1 && r9h[0].loading === 'eager' && r9h[0].ok === true, 'print: 打印前强制加载懒加载图片', r9h);
+
+  // 9g. 打印前同步未刷新的编辑内容
+  await run(`(() => { state.editing = true; editorEl.value = '# 新内容'; const t = getActiveTab(); t.dirty = true; t.editMode = 'source'; t.editorContent = '# 未同步'; })()`);
+  let r9i = await run(`(() => { flushPendingEdits(); return { h1: (docEl.querySelector('h1') || {}).textContent, h: docEl.querySelectorAll('h1').length }; })()`);
+  ok(r9i.h1 === '新内容', 'print: 打印前先渲染未刷新的编辑内容', r9i);
+  await run(`exitEdit()`);
+
+  // 9g. 打印样式：@media print 下只保留文档内容，且取消滚动裁剪
+  await run(`renderMarkdown(${JSON.stringify(printMd)})`);
+  await new Promise(r => setTimeout(r, 900));
+  win.webContents.debugger.attach('1.3');
+  await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { media: 'print' });
+  let r9j = await run(`(() => {
+    const g = (sel, p) => { const e = document.querySelector(sel); return e ? getComputedStyle(e)[p] : null; };
+    return {
+      sidebar: g('#sidebar', 'display'), head: g('#content-head', 'display'), tabbar: g('#tab-bar', 'display'),
+      appOverflow: g('#app', 'overflow'), appHeight: g('#app', 'height'),
+      docOverflow: g('#doc', 'overflow'), docMaxWidth: g('#doc', 'maxWidth'),
+      preWrap: g('#doc pre', 'whiteSpace'),
+      mermaidSvgMaxW: g('.mermaid-wrap svg', 'maxWidth')
+    };
+  })()`);
+  ok(r9j.sidebar === 'none' && r9j.head === 'none' && r9j.tabbar === 'none', 'print css: 隐藏侧栏 / 顶栏 / 标签栏', r9j);
+  ok(r9j.appOverflow === 'visible' && r9j.docOverflow === 'visible', 'print css: 取消定高与滚动裁剪（长文档可完整打印）', r9j);
+  ok(r9j.docMaxWidth === 'none', 'print css: 文档宽度占满页面', r9j);
+  ok(r9j.preWrap === 'pre-wrap', 'print css: 代码块折行不裁切', r9j);
+  ok(r9j.mermaidSvgMaxW === '100%', 'print css: 图表按页宽缩放', r9j);
+  await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { media: '' });
+  win.webContents.debugger.detach();
 
   console.log(failures === 0 ? 'ALL TESTS PASSED' : failures + ' TEST(S) FAILED');
   app.exit(failures === 0 ? 0 : 1);

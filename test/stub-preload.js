@@ -6,6 +6,36 @@ const { contextBridge } = require('electron');
 
 const calls = [];
 
+/* 打印机列表可被测试切换（无打印机场景） */
+let printerMode = 'normal';
+/* 预览返回的 PDF 页数（测试页码校验用），默认 1 页 */
+let previewPageCount = 1;
+
+/* 生成 N 页的最小合法 PDF */
+function miniPdf(n) {
+  const count = Math.max(1, n | 0);
+  const kids = [];
+  const objs = [];
+  for (let i = 0; i < count; i++) kids.push((3 + i) + ' 0 R');
+  objs.push('1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj');
+  objs.push('2 0 obj<</Type/Pages/Kids[' + kids.join(' ') + ']/Count ' + count + '>>endobj');
+  for (let i = 0; i < count; i++) {
+    objs.push((3 + i) + ' 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj');
+  }
+  return '%PDF-1.4\n' + objs.join('\n') + '\ntrailer<</Root 1 0 R>>\n%%EOF';
+}
+function fakePrinters() {
+  if (printerMode === 'none') return { ok: true, printers: [], defaultName: '' };
+  return {
+    ok: true,
+    defaultName: 'Fake Printer A',
+    printers: [
+      { name: 'Fake Printer A', displayName: 'Fake Printer A', isDefault: true },
+      { name: 'Fake Printer B', displayName: 'Fake Printer B', isDefault: false }
+    ]
+  };
+}
+
 const dirs = {
   '/fake/root': {
     sub: { isDir: true, mtime: 1 },
@@ -90,10 +120,24 @@ contextBridge.exposeInMainWorld('mdv', {
   },
   getVersion: () => Promise.resolve('0.0.0-test'),
   associateFiles: () => Promise.resolve({ ok: false }),
+  printPage: (opts) => { calls.push(['printPage', opts]); return Promise.resolve({ ok: true }); },
+  printPreview: (opts) => {
+    calls.push(['printPreview', opts]);
+    /* N 页合法 PDF（N 可调），让预览渲染与页码越界校验都能跑通 */
+    return Promise.resolve({ ok: true, data: Buffer.from(miniPdf(previewPageCount), 'latin1').toString('base64') });
+  },
+  listPrinters: () => {
+    calls.push(['listPrinters']);
+    return Promise.resolve(fakePrinters());
+  },
+  exportPdf: (opts) => { calls.push(['exportPdf', opts]); return Promise.resolve({ ok: true, path: '/fake/out.pdf' }); },
   filePathFor: () => null,
   onOpenFile: () => () => {},
   onShowAbout: () => () => {},
+  onMenuCommand: () => () => {},
   onFileChanged: () => () => {},
   onTreeChanged: () => () => {},
-  __getCalls: () => calls.slice()
+  __getCalls: () => calls.slice(),
+  __setPrinterMode: (m) => { printerMode = m; },
+  __setPreviewPages: (n) => { previewPageCount = n; }
 });

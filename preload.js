@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld('mdv', {
   trashItem: (p, extraWarning) => ipcRenderer.invoke('trash-item', p, extraWarning),
   getVersion: () => ipcRenderer.invoke('get-version'),
   associateFiles: () => ipcRenderer.invoke('associate-files'),
+  printPage: (opts) => ipcRenderer.invoke('print-page', opts),
+  printPreview: (opts) => ipcRenderer.invoke('print-preview', opts),
+  listPrinters: () => ipcRenderer.invoke('list-printers'),
+  exportPdf: (opts) => ipcRenderer.invoke('export-pdf', opts),
   filePathFor: (f) => webUtils.getPathForFile(f),
   onOpenFile: (cb) => {
     const h = (_e, p) => cb(p);
@@ -24,6 +28,11 @@ contextBridge.exposeInMainWorld('mdv', {
     const h = () => cb();
     ipcRenderer.on('show-about', h);
     return () => ipcRenderer.removeListener('show-about', h);
+  },
+  onMenuCommand: (cb) => {
+    const h = (_e, cmd) => cb(cmd);
+    ipcRenderer.on('menu-command', h);
+    return () => ipcRenderer.removeListener('menu-command', h);
   },
   onFileChanged: (cb) => {
     const h = (_e, p) => cb(p);

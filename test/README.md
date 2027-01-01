@@ -4,8 +4,14 @@
 
 ```bash
 # 渲染进程集成测试（桩 preload）：Mermaid 错误隔离/定位、围栏扫描、
-# 右键菜单、双击文件夹、重命名重定向、删除逻辑 —— 48 项断言
+# 右键菜单、双击文件夹、重命名重定向、删除逻辑、图片放大、打印预览与页面设置 —— 全部断言
 npx electron test/integration.js
+
+# 页面设置专项（加载真实 main.js + preload，走真实 IPC）：
+# 纸张 / 方向的 printToPDF MediaBox 与页数真的变化、
+# 页码范围（1-3,5 / 中文分隔 / 带空格 / 重叠合并 / 越界与非法报错）、
+# 非法参数回落 —— 19 项断言
+npx electron test/page-setup.js
 
 # 滚动联动集成测试（桩 preload）：data-line 行号注入、mermaid 容器行号转移、
 # 重渲染保持滚动、源码↔预览双向联动精度（≤10 行）、无回环抖动、编辑后锚点重建 —— 21 项断言
