@@ -993,6 +993,7 @@ let mermaidGen = 0;
 function mermaidTheme() {
   /* body[data-print-light]：打印/导出期间强制浅色，避免深色主题打出满页黑底 */
   if (document.body.dataset.printLight === '1') return 'default';
+  if (cfg.theme === 'epaper') return 'neutral';
   return cfg.theme === 'dark' ? 'dark' : 'default';
 }
 

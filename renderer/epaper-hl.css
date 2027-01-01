@@ -1,0 +1,85 @@
+/* 电子纸主题的代码高亮：全部灰度，靠字重 / 斜体 / 明度区分层级。
+   与 github / github-dark 两套一样按 data-code-theme="epaper" 切换。 */
+.hljs {
+  color: #1a1a18;
+  background: transparent;
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: #7d786b;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-doctag,
+.hljs-meta .hljs-keyword,
+.hljs-template-tag,
+.hljs-template-variable,
+.hljs-type,
+.hljs-variable.language_ {
+  color: #1a1a18;
+  font-weight: 700;
+}
+
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.function_,
+.hljs-section,
+.hljs-selector-id {
+  color: #1a1a18;
+  font-weight: 600;
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-meta .hljs-string,
+.hljs-char {
+  color: #4b483f;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-operator,
+.hljs-selector-attr,
+.hljs-selector-class {
+  color: #2f2e28;
+}
+
+.hljs-built_in,
+.hljs-symbol,
+.hljs-name,
+.hljs-selector-pseudo,
+.hljs-bullet,
+.hljs-code {
+  color: #33322b;
+  font-weight: 600;
+}
+
+.hljs-punctuation,
+.hljs-params {
+  color: #4b483f;
+}
+
+.hljs-meta {
+  color: #7d786b;
+  font-weight: 600;
+}
+
+.hljs-addition {
+  color: #1a1a18;
+  background: #dfe4da;
+}
+
+.hljs-deletion {
+  color: #1a1a18;
+  background: #ecdcd6;
+}
+
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 700; }
+.hljs-link { text-decoration: underline; }

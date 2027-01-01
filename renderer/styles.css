@@ -31,6 +31,24 @@ body[data-theme="dark"] {
   color-scheme: dark;
 }
 
+/* 电子纸：暖灰纸面 + 近黑墨色。强调色收敛为单一墨蓝，
+   层级靠字重与明度表达，不用渐变 / 阴影 / 毛玻璃 */
+body[data-theme="epaper"] {
+  --bg: #f3f1ea;
+  --fg: #1a1a18;
+  --sidebar-bg: #eae7de;
+  --sidebar-border: #cfcabb;
+  --hover: #e3dfd4;
+  --active: #dcd7c9;
+  --accent: #35545e;
+  --muted: #6b675c;
+  --header-bg: #f3f1ea;
+  --code-bg: #eae6dc;
+  --shadow: none;
+  --btn-border: #c6c1b2;
+  color-scheme: light;
+}
+
 /* github-markdown.css 的配色变量默认跟随系统（prefers-color-scheme），
    这里强制跟随应用主题，否则系统深色 + 应用浅色时表格会黑底深字 */
 #doc, #wysiwyg {
@@ -84,7 +102,112 @@ body[data-theme="dark"] #wysiwyg {
   --focus-outlineColor: #1f6feb;
 }
 
+/* 电子纸：文档区同样走纸面 / 墨色变量，不依赖 github-markdown 的默认浅色 */
+body[data-theme="epaper"] #doc,
+body[data-theme="epaper"] #wysiwyg {
+  color-scheme: light;
+  --bgColor-default: #f3f1ea;
+  --bgColor-muted: #eae6dc;
+  --bgColor-neutral-muted: #cfcabb;
+  --bgColor-attention-muted: #e6d9a8;
+  --bgColor-danger-muted: #ecdcd6;
+  --borderColor-default: #cfcabb;
+  --borderColor-muted: #cfcabbcc;
+  --borderColor-neutral-muted: #cfcabbcc;
+  --borderColor-accent-emphasis: #35545e;
+  --borderColor-attention-emphasis: #6b675c;
+  --borderColor-danger-emphasis: #8c3530;
+  --borderColor-done-emphasis: #35545e;
+  --borderColor-success-emphasis: #35545e;
+  --fgColor-default: #1a1a18;
+  --fgColor-muted: #6b675c;
+  --fgColor-accent: #35545e;
+  --fgColor-attention: #6b675c;
+  --fgColor-danger: #8c3530;
+  --fgColor-done: #35545e;
+  --fgColor-success: #35545e;
+  --focus-outlineColor: #35545e;
+  font-family: Georgia, "Songti SC", "Noto Serif SC", "Source Han Serif SC", "SimSun", serif;
+}
+
+/* ---------- 电子纸：去装饰 ----------
+   电子纸屏幕没有渐变与半透明，层级靠描边而非阴影：
+   1) 所有浮层去掉阴影，改用 1px 实线描边；
+   2) 顶栏 / 弹窗遮罩去掉毛玻璃；
+   3) 动效收敛为瞬间切换。 */
+body[data-theme="epaper"] #content-head {
+  backdrop-filter: none;
+  border-bottom: 1px solid var(--sidebar-border);
+}
+
+body[data-theme="epaper"] #find-bar,
+body[data-theme="epaper"] #settings-panel,
+body[data-theme="epaper"] .ctx-menu,
+body[data-theme="epaper"] .modal-box,
+body[data-theme="epaper"] .rename-box,
+body[data-theme="epaper"] .tb-menu,
+body[data-theme="epaper"] #mdv-toast {
+  box-shadow: none;
+  border: 1px solid var(--sidebar-border);
+}
+
+body[data-theme="epaper"] #find-bar,
+body[data-theme="epaper"] .modal-backdrop,
+body[data-theme="epaper"] .rename-overlay,
+body[data-theme="epaper"] #drop-overlay {
+  backdrop-filter: none;
+}
+
+body[data-theme="epaper"] .rename-box input:focus {
+  box-shadow: none;
+  border-color: var(--accent);
+}
+
+body[data-theme="epaper"] #doc mark.mdv-find {
+  background: #e6d9a8;
+  color: #1a1a18;
+}
+body[data-theme="epaper"] #doc mark.mdv-find-current {
+  background: #cdb96a;
+  color: #1a1a18;
+}
+
+body[data-theme="epaper"] .mermaid-error-box {
+  border-color: var(--borderColor-danger-emphasis);
+}
+body[data-theme="epaper"] .mermaid-error-line.err .ln,
+body[data-theme="epaper"] .mermaid-error-line.err .lc::after,
+body[data-theme="epaper"] .math-error,
+body[data-theme="epaper"] .rename-err,
+body[data-theme="epaper"] .ctx-item.danger,
+body[data-theme="epaper"] #tab-bar .tab.error .tab-name {
+  color: var(--fgColor-danger);
+}
+body[data-theme="epaper"] .ctx-item.danger:hover { background: var(--bgColor-danger-muted); }
+
+body[data-theme="epaper"] #tree .dir svg,
+body[data-theme="epaper"] .list-row.is-fav .row-ico,
+body[data-theme="epaper"] #btn-fav-current.on svg {
+  color: var(--accent);
+}
+body[data-theme="epaper"] #btn-fav-current.on { border-color: var(--accent); }
+
+/* 电子纸无动效：所有过渡与动画瞬间完成 */
+body[data-theme="epaper"],
+body[data-theme="epaper"] *,
+body[data-theme="epaper"] *::before,
+body[data-theme="epaper"] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
 * { box-sizing: border-box; }
+
+/* hidden 属性必须真的隐藏：button / .btn 等显式声明了 display: inline-flex，
+   会盖掉 UA 的 [hidden] { display: none }，导致「展开侧栏」「清空最近打开」
+   这类靠 hidden 控制的按钮收起后仍显示 */
+[hidden] { display: none !important; }
+
 
 html, body {
   margin: 0;
@@ -1554,7 +1677,8 @@ body[data-theme="dark"] .ctx-item.danger:hover {
     font-size: 12pt;
   }
 
-  body[data-theme="dark"] {
+  body[data-theme="dark"],
+  body[data-theme="epaper"] {
     --bg: #ffffff;
     --fg: #1f2328;
     --sidebar-bg: #ffffff;
@@ -1568,7 +1692,8 @@ body[data-theme="dark"] .ctx-item.danger:hover {
     --btn-border: #d1d9e0;
     color-scheme: light;
   }
-  body[data-theme="dark"] #doc {
+  body[data-theme="dark"] #doc,
+  body[data-theme="epaper"] #doc {
     color-scheme: light;
     --bgColor-default: #ffffff;
     --bgColor-muted: #f6f8fa;
@@ -1579,6 +1704,10 @@ body[data-theme="dark"] .ctx-item.danger:hover {
     --fgColor-default: #1f2328;
     --fgColor-muted: #59636e;
     --fgColor-accent: #0969da;
+  }
+  /* 电子纸的正文是衬线体，打印用无衬线更清晰 */
+  body[data-theme="epaper"] #doc {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
 
   #app {
